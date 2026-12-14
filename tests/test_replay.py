@@ -26,7 +26,7 @@ WAKE = 0x40000000
 OPEN, SEEK, READ, WRITE, CLOSE, CLOSE_ALL, CREATE_DIR = range(0x1001, 0x1008)
 GET_FILE_SIZE, RENAME, DELETE, GET_ATTR, OPEN_VAR = 0x1009, 0x100B, 0x100F, 0x1010, 0x1011
 
-MOVE, SHUTDOWN = 0x100C, 0x1017
+MOVE, GET_DISK_INFO, SHUTDOWN = 0x100C, 0x100E, 0x1017
 CREAD, CWRITE, CREAD_EX = 0x1022, 0x1024, 0x1026
 
 O_RDONLY, O_CREATE, O_TRUNC, O_DIR, O_COMMIT = 0x100, 0x10000, 0x20000, 0x800, 0x01000000
@@ -516,7 +516,7 @@ def test_fixed_ops(root):
     fr += req(0x1021, path("Z:\\NVRAM"))
     fr += req(0x1023, 1, 2)
     fr += req(0x1008, path("Z:\\NVRAM"), b"abc")
-    fr += req(0x100E)
+    fr += req(GET_DISK_INFO)
     fr += req(0x2000, 1)
     fr += req(0x1015) + req(0x1016) + req(0x1019) + req(0x101C)
     for op in (0x100A, 0x100D, 0x1018, 0x101B):
@@ -527,7 +527,7 @@ def test_fixed_ops(root):
     check(rets[:4] == [-16] * 4, "OTP -16")
     check(rets[4] == -16, "Restore -16")
     check(rets[5] == -2, "binary region -2")
-    check(rets[6:9] == [-18] * 3, "unimplemented -18")
+    check(rets[6:9] == [-18, -2, -18], "unimplemented and malformed disk query")
     check(rets[9:13] == [0, 1, 0, 0], "no-ops")
     check(rets[13:17] == [-18] * 4, "other unimplemented ops -18")
     check(rets[17:] == [1, 0, -10], "Shutdown closes handles")
@@ -1436,6 +1436,43 @@ def _test_find(root):
     os.environ["TZ"] = "UTC0"
 
 
+def test_get_disk_info(root):
+    before = tree_hash(os.path.join(root, "ro"))
+    queries = sum([
+        req(GET_DISK_INFO, path("Z:\\"), 3),
+        req(GET_DISK_INFO, path("W:\\"), 1),
+        req(GET_DISK_INFO, path("X:\\"), 3),
+        req(GET_DISK_INFO, path("T:\\"), 3),
+        req(GET_DISK_INFO, path("K:\\"), 3),
+        req(GET_DISK_INFO, path("Z:\\..\\outside"), 3),
+        req(GET_DISK_INFO, path("Z:\\"), b"\x03"),
+        req(GET_DISK_INFO, path("Z:\\")),
+    ], [])
+    r = run(root, queries, ["-p"])
+    check(len(r) == 8, "GetDiskInfo emits one reply per request")
+    check(all(x.op == GET_DISK_INFO and len(x.args) == 2 and
+              len(x.args[0]) == 4 and len(x.args[1]) == 84 for x in r),
+          "GetDiskInfo has two 4/84-byte reply parcels")
+
+    for i, (letter, directory, read_only) in enumerate((
+        ("Z", "rw/nvdata/md", False),
+        ("W", "ro/firmware", True),
+        ("X", "ro/protect_f/md", True),
+    )):
+        info = bytearray(84)
+        info[24] = ord(letter)
+        info[25] = read_only
+        stat = os.statvfs(os.path.join(root, directory))
+        struct.pack_into("<III", info, 48, 512, (stat.f_frsize or stat.f_bsize) // 512,
+                         min(stat.f_blocks, 0xFFFFFFFF))
+        struct.pack_into("<I", info, 64, 0 if read_only else min(stat.f_bavail, stat.f_blocks, 512))
+        check(r[i].raw == stream(0, bytes(info)), "GetDiskInfo geometry for " + letter)
+
+    for i, errno in enumerate((-19, -19, -3, -2, -2), 3):
+        check(r[i].raw == stream(errno, bytes(84)), "GetDiskInfo invalid query " + str(i))
+    check(tree_hash(os.path.join(root, "ro")) == before, "GetDiskInfo leaves factory files unchanged")
+
+
 def test_get_drive(root):
     cases = [
         ((4, 1, 0), 0x5A), ((4, 2, 0), 0x5A), ((4, 1, 1), 0x5A), ((4, 1, 2), 0x5A), ((4, 1, 4), 0x5A),
@@ -1507,7 +1544,7 @@ def main():
              test_escapes, test_drives, test_fixed_ops, test_handles, test_replay_file,
              test_combined_read, test_combined_write, test_combined_read_ex, test_move,
              test_sync_close, test_single_ops, test_attributes, test_file_detail,
-             test_find, test_get_drive, test_absent_drives]
+             test_find, test_get_disk_info, test_get_drive, test_absent_drives]
     for t in tests:
         root = new_root()
         before = failures

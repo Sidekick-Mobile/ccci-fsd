@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1757,6 +1758,79 @@ static int op_find_close(struct fsd *fsd, const struct fsd_args *a)
 	return FS_OK;
 }
 
+/* MT6797 GetDiskInfo returns a status word and a packed 84-byte record. */
+#define DISK_INFO_SIZE		84
+#define DISK_INFO_LETTER	24
+#define DISK_INFO_PROTECT	25
+#define DISK_INFO_SECTOR_BYTES	48
+#define DISK_INFO_CLUSTER_SECTORS 52
+#define DISK_INFO_TOTAL_CLUSTERS 56
+#define DISK_INFO_FREE_CLUSTERS	64
+#define DISK_SECTOR_BYTES	512
+#define DISK_FREE_LIMIT		512
+
+static void op_get_disk_info(struct fsd *fsd, unsigned int slot,
+			     const struct fsd_args *a, struct fsd_out *o)
+{
+	uint8_t info[DISK_INFO_SIZE] = { 0 };
+	struct fsd_path path;
+	struct statvfs space;
+	uint64_t block_bytes, clusters, available;
+	int fd, ret;
+	int read_only;
+
+	/* All requests include a UTF-16 drive name and 32-bit query flags. */
+	if (a->n < 2 || a->a[1].len != sizeof(uint32_t)) {
+		ret = bad_args(fsd, slot, OP_GET_DISK_INFO, a);
+		goto reply;
+	}
+
+	ret = sb_parse_path(fsd, &a->a[0], &path);
+	if (ret)
+		goto reply;
+
+	read_only = drive_ro(fsd, path.drv) || path.drv->rw_fd < 0;
+	fd = read_only ? path.drv->ro_fd : path.drv->rw_fd;
+	if (fd < 0) {
+		ret = FS_PATH_NOT_FOUND;
+		goto reply;
+	}
+
+	/* Query the existing sandbox directory FD, never the modem's path. */
+	if (fstatvfs(fd, &space) < 0) {
+		ret = FS_GENERAL;
+		goto reply;
+	}
+	block_bytes = space.f_frsize ? space.f_frsize : space.f_bsize;
+	if (!block_bytes || block_bytes % DISK_SECTOR_BYTES ||
+	    block_bytes / DISK_SECTOR_BYTES > UINT32_MAX) {
+		ret = FS_GENERAL;
+		goto reply;
+	}
+
+	clusters = space.f_blocks;
+	available = read_only ? 0 : space.f_bavail;
+	if (clusters > UINT32_MAX)
+		clusters = UINT32_MAX;
+	if (available > clusters)
+		available = clusters;
+
+	/* The factory server reports a 512-cluster limit to the modem. */
+	if (available > DISK_FREE_LIMIT)
+		available = DISK_FREE_LIMIT;
+
+	info[DISK_INFO_LETTER] = path.drv->letter;
+	info[DISK_INFO_PROTECT] = read_only;
+	put_le32(info + DISK_INFO_SECTOR_BYTES, DISK_SECTOR_BYTES);
+	put_le32(info + DISK_INFO_CLUSTER_SECTORS, block_bytes / DISK_SECTOR_BYTES);
+	put_le32(info + DISK_INFO_TOTAL_CLUSTERS, clusters);
+	put_le32(info + DISK_INFO_FREE_CLUSTERS, available);
+
+reply:
+	fsd_out_u32(o, (uint32_t)ret);
+	fsd_out_add(o, info, sizeof(info));
+}
+
 /* only the internal system drive (type 0x04) has a letter */
 static int op_get_drive(const struct fsd_args *a)
 {
@@ -1796,6 +1870,7 @@ static uint32_t args_used(uint32_t op)
 	case OP_GET_FILE_DETAIL:
 	case OP_FIND_CLOSE:
 		return 1;
+	case OP_GET_DISK_INFO:
 	case OP_OPEN:
 	case OP_READ:
 	case OP_RENAME:
@@ -1872,6 +1947,9 @@ void fsd_dispatch(struct fsd *fsd, unsigned int slot, uint32_t op,
 	case OP_WRITE:
 		op_write(fsd, a, o);
 		break;
+	case OP_GET_DISK_INFO:
+		op_get_disk_info(fsd, slot, a, o);
+		return;
 	case OP_GET_FILE_SIZE:
 		op_file_size(fsd, a, o);
 		break;
