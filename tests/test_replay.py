@@ -440,7 +440,7 @@ def test_escapes(root):
         ("/etc/passwd", -3),
         ("Zpasswd", -3),
         ("Z:passwd", -3),
-        ("Z:\\\\NVRAM", -3),
+        ("Z:\\\\NVRAM", -16),       # normalized directory still requires directory-open mode
         ("Z:\\NVRAM\\.t2fsd.wh.ORIG", -3),
         ("Z:\\a*b", -3),
         ("Z:\\a:b", -3),
@@ -867,6 +867,69 @@ def test_combined_read_ex(root):
 
 def mv(src, dst, flags):
     return req(MOVE, path(src), path(dst), flags)
+
+
+def test_duplicate_separators(root):
+    data = b"factory-read-fixture"
+    with open(os.path.join(root, "ro/nvdata/md/NVRAM/RF"), "wb") as f:
+        f.write(data)
+    before = tree_hash(os.path.join(root, "ro"))
+    simple = r"Z:\NVRAM\RF"
+    doubled = r"Z:\\NVRAM\RF"
+    read_args = dict(mask=0x1F, flags=O_RDONLY, length=len(data))
+    check(len(path(doubled)) == 26, "duplicate-separator fixture matches the 26-byte request")
+
+    r = run(root, sum([
+        cread(simple, **read_args),
+        cread(doubled, **read_args),
+        cread(r"z:/\/NVRAM/\\RF///", **read_args),
+        mv(doubled, r"X:\\RF", 1),
+        mv(doubled, r"Y://\/RF", 1),
+        cread(r"X:\/RF", **read_args),
+        cread(r"Y://RF", **read_args),
+        req(GET_ATTR, path("Z:")),
+        req(GET_ATTR, path(r"Z:/\/")),
+        req(GET_ATTR, path(r"Z:/NVRAM")),
+        req(GET_ATTR, path(r"Z:/\/NVRAM//")),
+        req(GET_DISK_INFO, path(r"Z:/"), 3),
+        req(GET_DISK_INFO, path(r"Z:\//"), 3),
+    ], []))
+    check(len(r) == 13, "all normalized path requests reply")
+    check(all(r[i].raw == r[0].raw for i in (1, 2, 5, 6)),
+          "0x1022 mixed and repeated separators keep identical read wire data")
+    check(r[0].raw == r_read(0x1F, 0, len(data), data), "combined read fixture data")
+    check(r[3].raw == r[4].raw == stream(0), "0x100c Z to X and Y copy works")
+    check(r[7].raw == r[8].raw == stream(0x10), "repeated drive-root separators")
+    check(r[9].raw == r[10].raw == stream(0x10), "repeated trailing separators")
+    check(r[11].raw == r[12].raw, "disk info with repeated root separators")
+    for drive in ("protect_f", "protect_s"):
+        with open(os.path.join(root, "rw", drive, "md/RF"), "rb") as f:
+            check(f.read() == data, "cross-drive copy stays in RAM layer: " + drive)
+
+    prohibited = (
+        (r"Z:\..\outside", r"Z:\\..//outside"),
+        (r"Z:\.\outside", r"Z://.\\outside"),
+        (r"Q:\RF", r"Q:\\/RF"),
+        (r"K:\RF", r"K:\\/RF"),
+        (r"Z:\.t2fsd.fixture", r"Z:\\\.t2fsd.fixture"),
+        (r"Z:\link", r"Z:/\/link"),
+        (r"Z:\ldir\outside", r"Z:\\ldir///outside"),
+    )
+    r = run(root, sum([cread(plain, **read_args) + cread(repeated, **read_args)
+                      for plain, repeated in prohibited], []))
+    for i, (plain, _) in enumerate(prohibited):
+        check(r[2 * i].raw == r[2 * i + 1].raw and
+              struct.unpack("<Ii", r[2 * i].args[0])[1] < 0 and
+              r[2 * i].args[3] == b"",
+              "normalization keeps rejection and no leaked bytes: " + plain)
+
+    r = run(root, mv(doubled, r"X:\\PROTECTED", 1), ["-p"])
+    check(r[0].ret == -30 and
+          not os.path.exists(os.path.join(root, "rw/protect_f/md/PROTECTED")),
+          "repeated separators preserve protect-drive policy")
+    check(before == tree_hash(os.path.join(root, "ro")), "factory read-only inputs unchanged")
+    with open(os.path.join(root, "outside"), "rb") as f:
+        check(f.read() == b"secret", "outside file unaffected by rejected paths")
 
 
 def test_move(root):
@@ -1542,7 +1605,7 @@ def main():
     TMP = os.environ.get("TMPDIR") or "/tmp"
     tests = [test_basic, test_copy_up_whiteout, test_multi_fragment, test_slots, test_malformed,
              test_escapes, test_drives, test_fixed_ops, test_handles, test_replay_file,
-             test_combined_read, test_combined_write, test_combined_read_ex, test_move,
+             test_combined_read, test_combined_write, test_combined_read_ex, test_duplicate_separators, test_move,
              test_sync_close, test_single_ops, test_attributes, test_file_detail,
              test_find, test_get_disk_info, test_get_drive, test_absent_drives]
     for t in tests:

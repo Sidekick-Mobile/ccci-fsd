@@ -200,18 +200,21 @@ int sb_parse_path(struct fsd *fsd, const struct fsd_arg *arg,
 	c = s + 2;
 	if (*c && *c != '\\' && *c != '/')
 		return FS_BAD_NAME;	/* "Z:name", drive relative */
-	while (*c == '\\' || *c == '/') {
-		const char *start = ++c;
+	while (*c) {
+		const char *start;
 		size_t len;
 
+		/* Treat consecutive DOS separators as one within this drive. */
+		do {
+			c++;
+		} while (*c == '\\' || *c == '/');
+		if (!*c)
+			break;
+
+		start = c;
 		while (*c && *c != '\\' && *c != '/')
 			c++;
 		len = c - start;
-		if (!len) {
-			if (!*c)
-				break;	/* one trailing separator */
-			return FS_BAD_NAME;
-		}
 		if (len > FSD_NAME_MAX)
 			return FS_PATH_LONG;
 		if ((len == 1 && start[0] == '.') ||
