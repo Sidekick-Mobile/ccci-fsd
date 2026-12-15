@@ -1168,67 +1168,63 @@ out:
 
 /* copy src over dst, both in the merged view */
 static int move_copy(struct fsd *fsd, const struct fsd_path *ps,
-		     const struct fsd_path *pd)
+		     const struct fsd_path *pd, int overwrite)
 {
 	enum fsd_layer layer;
-	uint8_t *buf = NULL;
-	size_t size, got = 0, done = 0;
+	struct fsd_lookup dst;
+	uint64_t size;
+	uint32_t crc;
 	struct stat st;
-	int sfd, dfd, r;
+	int sfd, r;
+	size_t dest_len = strlen(pd->rel);
 
+	if (overwrite && ps->drv == pd->drv &&
+	    !strncmp(ps->rel, pd->rel, dest_len) && ps->rel[dest_len] == '/')
+		return FS_PARAM;
 	r = open_fd(fsd, ps, FS_O_RDONLY, &sfd, &layer);
 	if (r)
 		return cx_err(r);
-	if (fstat(sfd, &st)) {
+	if (fstat(sfd, &st) || st.st_size < 0 || st.st_size > FSD_FILE_MAX) {
 		r = FS_GENERAL;
 		goto out;
 	}
-	if (st.st_size > FSD_FILE_MAX) {
-		r = cx_err(FS_DISK_FULL);
-		goto out;
-	}
-	size = (size_t)st.st_size;
-	buf = malloc(size ? size : 1);
-	if (!buf) {
-		r = FS_GENERAL;
-		goto out;
-	}
-	while (got < size) {
-		ssize_t n = pread(sfd, buf + got, size - got, (off_t)got);
-
-		if (n < 0 && errno == EINTR)
-			continue;
-		if (n <= 0)
-			break;
-		got += (size_t)n;
-	}
-	if (got < size) {
-		r = MV_SHORT;
-		goto out;
-	}
-	/* created or truncated even without the overwrite flag */
-	r = open_fd(fsd, pd, FS_O_CREATE | FS_O_TRUNC, &dfd, &layer);
+	r = sb_lookup(fsd, pd, &dst);
 	if (r) {
 		r = cx_err(r);
 		goto out;
 	}
-	while (done < size) {
-		ssize_t n = pwrite(dfd, buf + done, size - done, (off_t)done);
-
-		if (n < 0 && errno == EINTR)
-			continue;
-		if (n <= 0)
-			break;
-		done += (size_t)n;
+	if (dst.layer != LAYER_NONE && overwrite && drive_ro(fsd, pd->drv)) {
+		r = FS_READ_ONLY;
+		goto out;
 	}
-	close(dfd);
-	fsd_journal(fsd, "%sWRITE %c:/%s off=0 len=%zu crc32=%08x (copy of %c:/%s)%s",
-		    ptag(pd->drv), pd->drv->letter, pd->rel, done,
-		    fsd_crc32(0, buf, done), ps->drv->letter, ps->rel,
-		    done < size ? " (short)" : "");
-	r = done < size ? MV_SHORT : FS_OK;
+	if (!dest_len || (dst.is_dir && !overwrite)) {
+		r = FS_DENIED;
+		goto out;
+	}
+	r = may_modify(fsd, pd, dst.layer == LAYER_NONE ? "create" : "truncate");
+	if (r)
+		goto out;
+
+	size = st.st_size;
+	r = sb_install_copy(fsd, pd, sfd, dst.layer == LAYER_RW && dst.is_dir,
+			    &size, &crc);
+	if (r) {
+		r = r == -EIO || r == -ENOSPC || r == -EFBIG || r == -EDQUOT ? MV_SHORT :
+			cx_err(sb_errno_to_fs(fsd, r, pd, FS_NOT_FOUND));
+		goto out;
+	}
+	if (dst.whiteout)
+		sb_whiteout(fsd, pd, 0);
+	if (dst.layer != LAYER_NONE)
+		handles_stale(fsd, pd, 0, dst.is_dir);
+	fsd_journal(fsd, "%s%s %c:/%s", ptag(pd->drv),
+		    dst.is_dir ? "REPLACE-TREE" :
+		    dst.layer == LAYER_NONE ? "CREATE" : "TRUNCATE",
+		    pd->drv->letter, pd->rel);
+	fsd_journal(fsd, "%sWRITE %c:/%s off=0 len=%llu crc32=%08x (copy of %c:/%s)",
+		    ptag(pd->drv), pd->drv->letter, pd->rel, (unsigned long long)size,
+		    crc, ps->drv->letter, ps->rel);
 out:
-	free(buf);
 	close(sfd);
 	return r;
 }
@@ -1241,7 +1237,7 @@ static int op_move(struct fsd *fsd, unsigned int slot,
 	struct fsd_path ps, pd;
 	char s1[FSD_PATH_CHARS + 1], s2[FSD_PATH_CHARS + 1];
 	uint32_t flags;
-	int r, interim;
+	int r;
 
 	if (a->n < 3 || arg_u32(a, 2, &flags))
 		return bad_args(fsd, slot, op, a);
@@ -1267,26 +1263,19 @@ static int op_move(struct fsd *fsd, unsigned int slot,
 	if ((flags & MV_KILL) && !sb_lookup(fsd, &ps, &lk) &&
 	    lk.layer != LAYER_NONE && drive_ro(fsd, ps.drv))
 		return FS_READ_ONLY;
-	/* 4. overwrite: remove the destination */
-	interim = FS_GENERAL;
-	if (flags & MV_OVERWRITE) {
-		r = sb_lookup(fsd, &pd, &lk);
-		if (r && r != FS_PATH_NOT_FOUND)
-			return cx_err(r);
-		if (!r && lk.layer != LAYER_NONE) {
-			if (drive_ro(fsd, pd.drv))
-				return FS_READ_ONLY;
-			r = delete_entry(fsd, &pd, &lk);
-			if (r)
-				return cx_err(r);
-			interim = FS_OK;
-		}
-	}
-	/* 5. kill has no further effect; 6. without copy: the interim result */
-	if (!(flags & MV_COPY))
-		return interim;
-	/* 7. the copy */
-	return move_copy(fsd, &ps, &pd);
+	if (flags & MV_COPY)
+		return move_copy(fsd, &ps, &pd, flags & MV_OVERWRITE);
+	/* Overwrite without copy is the vendor's explicit destination delete. */
+	if (!(flags & MV_OVERWRITE))
+		return FS_GENERAL;
+	r = sb_lookup(fsd, &pd, &lk);
+	if (r && r != FS_PATH_NOT_FOUND)
+		return cx_err(r);
+	if (r || lk.layer == LAYER_NONE)
+		return FS_GENERAL;
+	if (drive_ro(fsd, pd.drv))
+		return FS_READ_ONLY;
+	return cx_err(delete_entry(fsd, &pd, &lk));
 }
 
 /*

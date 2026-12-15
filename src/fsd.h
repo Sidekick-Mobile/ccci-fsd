@@ -203,6 +203,8 @@ int sb_open_file(struct fsd *fsd, const struct fsd_path *p,
 int sb_open_dir(struct fsd *fsd, const struct fsd_path *p,
 		enum fsd_layer layer);
 int sb_copy_up(struct fsd *fsd, const struct fsd_path *p, int src_fd);
+int sb_install_copy(struct fsd *fsd, const struct fsd_path *p, int src_fd,
+		    int replace_dir, uint64_t *size, uint32_t *crc);
 int sb_mkdir(struct fsd *fsd, const struct fsd_path *p);
 int sb_unlink(struct fsd *fsd, const struct fsd_path *p);
 int sb_rmtree(struct fsd *fsd, const struct fsd_path *p);

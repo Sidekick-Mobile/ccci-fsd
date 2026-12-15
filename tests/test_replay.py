@@ -7,12 +7,13 @@
 # replay (-R/-o) and checks the replies, the sandbox and the journal.
 # Run with: python3 -I tests/test_replay.py path/to/t2-ccci-fsd
 
-# Only os, sys, struct, zlib, hashlib and shutil: the stdlib process,
-# temp-file and PRNG modules pull in the math extension, which is not
-# always loadable on a half-upgraded host.
+# Use local process and temporary-directory helpers so these tests can run
+# on hosts where the stdlib math extension is unavailable.
 import hashlib
 import os
+import resource
 import shutil
+import signal
 import struct
 import sys
 import zlib
@@ -67,7 +68,7 @@ def mkdtemp(prefix):
     return d
 
 
-def spawn(argv):
+def spawn(argv, file_size_limit=None):
     """Run argv; returns (exit code, stderr)."""
     r, w = os.pipe()
     pid = os.fork()
@@ -76,6 +77,9 @@ def spawn(argv):
             os.dup2(w, 2)
             fd = os.open(os.devnull, os.O_WRONLY)
             os.dup2(fd, 1)
+            if file_size_limit is not None:
+                signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+                resource.setrlimit(resource.RLIMIT_FSIZE, (file_size_limit, file_size_limit))
             os.execv(argv[0], argv)
         finally:
             os._exit(127)
@@ -154,14 +158,14 @@ class Reply:
         return struct.unpack("<I", self.args[i])[0]
 
 
-def run(root, fragments, extra=()):
+def run(root, fragments, extra=(), *, file_size_limit=None):
     global LAST_ERR
     td = mkdtemp("fsd-replay-")
     rin, rout = os.path.join(td, "in.bin"), os.path.join(td, "out.bin")
     with open(rin, "wb") as f:
         for fr in fragments:
             f.write(u32(len(fr)) + fr)
-    rc, err = spawn([BIN, "-r", root, "-R", rin, "-o", rout, *extra])
+    rc, err = spawn([BIN, "-r", root, "-R", rin, "-o", rout, *extra], file_size_limit)
     LAST_ERR = err
     check(rc == 0, "daemon exit %d: %s" % (rc, err.decode(errors="replace")[-2000:]))
     data = open(rout, "rb").read() if os.path.exists(rout) else b""
@@ -1025,8 +1029,8 @@ def test_move(root):
           "WRITE Z:/NVRAM/COPY off=0 len=8 crc32=%08x (copy of Z:/NVRAM/ORIG)" % crc in j,
           "Move journaled as create + write")
     check("TRUNCATE Z:/LONG" in j, "Move over an existing file journaled")
-    check("DELETE Z:/NVRAM/COPY2" in j and "DELETE-TREE Z:/RODIR (whiteout)" in j and
-          "DELETE-TREE Z:/DD" in j, "Move deletions journaled")
+    check("DELETE Z:/NVRAM/COPY2" in j and "REPLACE-TREE Z:/RODIR" in j and
+          "DELETE-TREE Z:/DD" in j, "Move replacements and deletions journaled")
     check("PROTECT CREATE X:/NEW" in j and "PROTECT WRITE X:/NEW off=0 len=8" in j, "Move to X: PROTECT")
     check("BADPARAM op=0x100c (Move) slot=0 nargs=2" in j, "Move bad args journaled")
     # -p: X:/Y: are read-only for Move too
@@ -1036,6 +1040,29 @@ def test_move(root):
     check("REFUSED PROTECT create X:/NEW2" in journal(root), "Move -p refusal journaled")
     run(root, mv(ORIG_S, "Z:\\V", 1), ["-v"])
     check(b'MOVE slot=0 src="Z:\\NVRAM\\ORIG" dst="Z:\\V" flags=0x1' in LAST_ERR, "Move paths at -v")
+
+
+def test_move_preserves_destination_on_failure(root):
+    rw = os.path.join(root, "rw/nvdata/md")
+    os.makedirs(os.path.join(rw, "tree"))
+    for name, data in (("dst", b"old copy"), ("tree/item", b"old tree"), ("src", b"x" * 8192)):
+        with open(os.path.join(rw, name), "wb") as f:
+            f.write(data)
+
+    replies = run(root, mv("Z:\\missing", "Z:\\dst", 0x10001) +
+                  mv("Z:\\tree\\item", "Z:\\tree", 0x10001))
+    check([reply.ret for reply in replies] == [-9, -2], "missing or overlapping Move refused")
+    for flags, dest in ((1, "dst"), (0x10001, "dst"), (0x10001, "tree")):
+        replies = run(root, mv("Z:\\src", "Z:\\" + dest, flags), file_size_limit=4096)
+        check([reply.ret for reply in replies] == [-1], "short Move reported")
+        check(open(os.path.join(rw, "dst"), "rb").read() == b"old copy", "failed Move keeps file")
+        check(open(os.path.join(rw, "tree/item"), "rb").read() == b"old tree", "failed Move keeps tree")
+    check(not any(name.startswith(".t2fsd.tmp.") for name in os.listdir(rw)), "failed staging cleaned up")
+
+    replies = run(root, mv("Z:\\src", "Z:\\tree", 0x10001))
+    check([reply.ret for reply in replies] == [0], "complete Move replaces a writable tree")
+    check(open(os.path.join(rw, "tree"), "rb").read() == b"x" * 8192, "replacement is complete")
+    check(not any(name.startswith(".t2fsd.tmp.") for name in os.listdir(rw)), "old tree cleaned up")
 
 
 def test_sync_close(root):
@@ -1607,7 +1634,8 @@ def main():
     tests = [test_basic, test_copy_up_whiteout, test_multi_fragment, test_slots, test_malformed,
              test_escapes, test_drives, test_fixed_ops, test_handles, test_replay_file,
              test_combined_read, test_combined_write, test_combined_read_ex, test_duplicate_separators, test_move,
-             test_sync_close, test_single_ops, test_attributes, test_file_detail,
+             test_move_preserves_destination_on_failure, test_sync_close, test_single_ops,
+             test_attributes, test_file_detail,
              test_find, test_get_disk_info, test_get_drive, test_absent_drives]
     for t in tests:
         root = new_root()

@@ -45,6 +45,10 @@ struct fsd_open_how {
 #define FSD_RESOLVE (FSD_RESOLVE_NO_XDEV | FSD_RESOLVE_NO_MAGICLINKS | \
 		     FSD_RESOLVE_NO_SYMLINKS | FSD_RESOLVE_BENEATH)
 
+#define FSD_RENAME_EXCHANGE	0x02
+
+static int rm_at(int pfd, const char *name, int depth);
+
 static struct fsd_drive drives[] = {
 	{ 'Z', "nvdata/md",     1, 0, -1, -1 },
 	{ 'V', "nvdata/md_cmn", 1, 0, -1, -1 },
@@ -480,11 +484,12 @@ int sb_stat(struct fsd *fsd, const struct fsd_path *p, enum fsd_layer layer,
 	return stat_at(lfd, p->rel, st);
 }
 
-int sb_copy_up(struct fsd *fsd, const struct fsd_path *p, int src_fd)
+/* Copy exactly *size bytes, or to EOF for UINT64_MAX, before publishing. */
+int sb_install_copy(struct fsd *fsd, const struct fsd_path *p, int src_fd,
+		    int replace_dir, uint64_t *size, uint32_t *crc)
 {
 	struct fsd_drive *d = p->drv;
 	char tmp[64], buf[16384];
-	uint32_t crc = 0;
 	uint64_t off = 0;
 	const char *name;
 	int r, pfd, tfd;
@@ -502,8 +507,11 @@ int sb_copy_up(struct fsd *fsd, const struct fsd_path *p, int src_fd)
 		close(pfd);
 		return tfd;
 	}
-	for (;;) {
-		ssize_t n = pread(src_fd, buf, sizeof(buf), (off_t)off);
+	*crc = 0;
+	while (off < *size) {
+		uint64_t left = *size - off;
+		size_t count = left < sizeof(buf) ? (size_t)left : sizeof(buf);
+		ssize_t n = pread(src_fd, buf, count, (off_t)off);
 		ssize_t w = 0;
 
 		if (n < 0 && errno == EINTR)
@@ -512,20 +520,23 @@ int sb_copy_up(struct fsd *fsd, const struct fsd_path *p, int src_fd)
 			r = -errno;
 			break;
 		}
-		if (!n)
+		if (!n) {
+			if (*size != UINT64_MAX)
+				r = -EIO;
 			break;
+		}
 		if (off + n > FSD_FILE_MAX) {
 			r = -EFBIG;
 			break;
 		}
-		crc = fsd_crc32(crc, buf, n);
+		*crc = fsd_crc32(*crc, buf, n);
 		while (w < n) {
 			ssize_t k = write(tfd, buf + w, n - w);
 
 			if (k < 0 && errno == EINTR)
 				continue;
-			if (k < 0) {
-				r = -errno;
+			if (k <= 0) {
+				r = k < 0 ? -errno : -EIO;
 				break;
 			}
 			w += k;
@@ -536,16 +547,36 @@ int sb_copy_up(struct fsd *fsd, const struct fsd_path *p, int src_fd)
 	}
 	if (!r && fsync(tfd))
 		r = -errno;
-	close(tfd);
-	if (!r && renameat(pfd, tmp, pfd, name))
+	if (close(tfd) && !r)
 		r = -errno;
+	if (!r) {
+		if (replace_dir) {
+			/* Exchange a writable directory with the completed copy. */
+			if (syscall(SYS_renameat2, pfd, tmp, pfd, name, FSD_RENAME_EXCHANGE))
+				r = -errno;
+			else if (rm_at(pfd, tmp, 0))
+				fsd_log(fsd, 0, "could not discard replaced directory %s", tmp);
+		} else if (renameat(pfd, tmp, pfd, name)) {
+			r = -errno;
+		}
+	}
 	if (r)
 		unlinkat(pfd, tmp, 0);
 	close(pfd);
+	*size = off;
+	return r;
+}
+
+int sb_copy_up(struct fsd *fsd, const struct fsd_path *p, int src_fd)
+{
+	uint64_t size = UINT64_MAX;
+	uint32_t crc;
+	int r = sb_install_copy(fsd, p, src_fd, 0, &size, &crc);
+
 	if (!r)
 		fsd_journal(fsd, "%sCOPYUP %c:/%s size=%llu crc32=%08x",
-			    d->protect ? "PROTECT " : "", d->letter, p->rel,
-			    (unsigned long long)off, crc);
+			    p->drv->protect ? "PROTECT " : "", p->drv->letter, p->rel,
+			    (unsigned long long)size, crc);
 	return r;
 }
 
