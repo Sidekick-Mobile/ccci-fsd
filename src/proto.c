@@ -88,13 +88,17 @@ int fsd_parse_args(const uint8_t *s, size_t len, struct fsd_args *args)
 	return 0;
 }
 
+static void reset_slot(struct fsd_slot *s)
+{
+	s->busy = 0;
+	s->discard = 0;
+	s->len = 0;
+}
+
 void fsd_reset_slots(struct fsd *fsd)
 {
-	for (unsigned int i = 0; i < FSD_SLOTS; i++) {
-		fsd->slot[i].busy = 0;
-		fsd->slot[i].discard = 0;
-		fsd->slot[i].len = 0;
-	}
+	for (unsigned int i = 0; i < FSD_SLOTS; i++)
+		reset_slot(&fsd->slot[i]);
 }
 
 static void send_reply(struct fsd *fsd, unsigned int slot, uint32_t word0,
@@ -155,19 +159,13 @@ void fsd_feed(struct fsd *fsd, const uint8_t *pkt, size_t len)
 	uint32_t word0, word1, ch, slot, op;
 	struct fsd_slot *s;
 
-	if (len < FSD_HDR_LEN || len > FSD_FRAG_MAX) {
+	/* The channel and slot are available even if the op word is missing. */
+	if (len < FSD_HDR_LEN - sizeof(uint32_t)) {
 		fsd_log(fsd, 0, "drop: packet of %zu bytes", len);
 		return;
 	}
-	word0 = get_le32(pkt);
-	word1 = get_le32(pkt + 0x04);
 	ch = get_le32(pkt + 0x08);
 	slot = get_le32(pkt + 0x0C);
-	op = get_le32(pkt + 0x10);
-	if (word1 != len) {
-		fsd_log(fsd, 0, "drop: length field %u, packet %zu", word1, len);
-		return;
-	}
 	if ((ch & 0xffff) != FSD_CH_RX) {
 		fsd_log(fsd, 0, "drop: channel %u", ch & 0xffff);
 		return;
@@ -177,6 +175,19 @@ void fsd_feed(struct fsd *fsd, const uint8_t *pkt, size_t len)
 		return;
 	}
 	s = &fsd->slot[slot];
+	if (len < FSD_HDR_LEN || len > FSD_FRAG_MAX) {
+		fsd_log(fsd, 0, "drop: packet of %zu bytes", len);
+		reset_slot(s);
+		return;
+	}
+	word1 = get_le32(pkt + 0x04);
+	if (word1 != len) {
+		fsd_log(fsd, 0, "drop: length field %u, packet %zu", word1, len);
+		reset_slot(s);
+		return;
+	}
+	word0 = get_le32(pkt);
+	op = get_le32(pkt + 0x10);
 
 	if (s->discard) {
 		if (!(word0 & FSD_W0_MORE))

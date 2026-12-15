@@ -435,6 +435,24 @@ def test_malformed(root):
     check(r and r[-1].ret == 0x10, "still serving after fuzz")
 
 
+def test_malformed_fragment_resets_slot(root):
+    pending = req(CREATE_DIR, path("Z:\\stale"), slot=0, word0=MORE)
+    other = req(GET_ATTR, path("Z:\\NVRAM"), slot=1, word0=MORE)
+    finish_other = frags(GET_ATTR, b"", slot=1)
+    wrong_length = struct.pack("<5I", 0, HDR + 1, 14, 0, CREATE_DIR)
+    unknown_channel = struct.pack("<5I", 0, HDR + 1, 15, 1, GET_ATTR)
+    for i, bad in enumerate((wrong_length, wrong_length[:16],
+                             wrong_length.ljust(FRAG_MAX + 1, b"\0"),
+                             wrong_length.ljust(0x8001, b"\0"))):
+        new = "new%d" % i
+        replies = run(root, pending + other + [bad, unknown_channel] +
+                      req(CREATE_DIR, path("Z:\\" + new)) + finish_other)
+        check([(reply.slot, reply.ret) for reply in replies] == [(0, 0), (1, 0x10)],
+              "malformed input resets only the associated slot")
+        check(os.path.isdir(os.path.join(root, "rw/nvdata/md", new)), "fresh request is executed")
+    check(not os.path.exists(os.path.join(root, "rw/nvdata/md/stale")), "interrupted request is discarded")
+
+
 def test_escapes(root):
     ro_before = tree_hash(os.path.join(root, "ro"))
     names = [
@@ -1808,7 +1826,8 @@ def main():
     BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath("t2-ccci-fsd")
     TMP = os.environ.get("TMPDIR") or "/tmp"
     tests = [test_basic, test_copy_up_whiteout, test_multi_fragment, test_slots, test_malformed,
-             test_escapes, test_drives, test_fixed_ops, test_handles, test_replay_file,
+             test_malformed_fragment_resets_slot, test_escapes, test_drives, test_fixed_ops,
+             test_handles, test_replay_file,
              test_replay_output_error, test_journal_rotation, test_combined_read, test_combined_write,
              test_combined_write_validates_before_open, test_compound_position_preflight,
              test_combined_read_ex, test_duplicate_separators, test_move,

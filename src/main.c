@@ -171,14 +171,13 @@ static int serve(struct fsd *fsd, const char *dev)
 			continue;
 		}
 		errors = 0;
+		fsd_feed(fsd, buf, (size_t)n);
 		if (n == (ssize_t)sizeof(buf)) {
 			/* the rest of an oversized packet comes with the next reads */
 			while (read(fd, buf, sizeof(buf)) == (ssize_t)sizeof(buf))
 				;
-			fsd_log(fsd, 0, "drop: oversized packet");
 			continue;
 		}
-		fsd_feed(fsd, buf, (size_t)n);
 		if (modem_down) {
 			/* the modem restarts: its requests and handles are void */
 			modem_down = 0;
@@ -270,8 +269,6 @@ static int replay(struct fsd *fsd, const char *in_path, const char *out_path)
 			break;
 		}
 		len = get_le32(lb);
-		if (len > sizeof(buf))
-			fsd_log(fsd, 0, "drop: replay record of %u bytes", len);
 		for (left = len; left; left -= n) {
 			n = left < sizeof(buf) ? left : sizeof(buf);
 			if (fread(buf, 1, n, in) != n) {
@@ -279,6 +276,8 @@ static int replay(struct fsd *fsd, const char *in_path, const char *out_path)
 				ret = 1;
 				goto done;
 			}
+			if (len > sizeof(buf) && left == len)
+				fsd_feed(fsd, buf, n);
 		}
 		if (len <= sizeof(buf)) {
 			fsd_feed(fsd, buf, len);
