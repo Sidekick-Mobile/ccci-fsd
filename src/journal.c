@@ -8,10 +8,13 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "fsd.h"
+
+#define JOURNAL_LIMIT (1024 * 1024)
 
 void fsd_log(struct fsd *fsd, int debug, const char *fmt, ...)
 {
@@ -36,6 +39,26 @@ int fsd_journal_open(struct fsd *fsd)
 	return 0;
 }
 
+static int journal_prepare(struct fsd *fsd, size_t len)
+{
+	struct stat st;
+
+	if (fsd->journal_fd < 0 && fsd_journal_open(fsd))
+		return -1;
+	if (fstat(fsd->journal_fd, &st) < 0)
+		return -1;
+	if (st.st_size <= JOURNAL_LIMIT - (off_t)len)
+		return 0;
+
+	/* Older versions may have left an oversized journal. */
+	if (st.st_size > JOURNAL_LIMIT && ftruncate(fsd->journal_fd, JOURNAL_LIMIT))
+		return -1;
+	if (renameat(fsd->root_fd, "journal.log", fsd->root_fd, "journal.log.1"))
+		return -1;
+	close(fsd->journal_fd);
+	return fsd_journal_open(fsd);
+}
+
 /* one line per event; written with a single write() so lines never mix */
 void fsd_journal(struct fsd *fsd, const char *fmt, ...)
 {
@@ -44,6 +67,7 @@ void fsd_journal(struct fsd *fsd, const char *fmt, ...)
 	struct tm tm;
 	va_list ap;
 	size_t n;
+	ssize_t written;
 	int r;
 
 	clock_gettime(CLOCK_REALTIME, &ts);
@@ -63,8 +87,15 @@ void fsd_journal(struct fsd *fsd, const char *fmt, ...)
 
 	if (fsd->verbose)
 		fwrite(line, 1, n, stderr);
-	if (fsd->journal_fd >= 0 && write(fsd->journal_fd, line, n) != (ssize_t)n)
+	if (journal_prepare(fsd, n)) {
+		fsd_log(fsd, 0, "journal preparation failed: %s", strerror(errno));
+		return;
+	}
+	written = write(fsd->journal_fd, line, n);
+	if (written < 0)
 		fsd_log(fsd, 0, "journal write failed: %s", strerror(errno));
+	else if ((size_t)written != n)
+		fsd_log(fsd, 0, "journal write incomplete: %zd/%zu bytes", written, n);
 }
 
 /* CRC-32 (IEEE 802.3, reflected 0xEDB88320), as zlib's crc32() */

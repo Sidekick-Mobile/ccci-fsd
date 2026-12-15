@@ -585,6 +585,28 @@ def test_replay_file(root):
         check(rc != 0 and b"not a character device" in err, "block device refused as port")
 
 
+def test_journal_rotation(root):
+    limit = 1024 * 1024
+    active = os.path.join(root, "journal.log")
+    archive = active + ".1"
+    with open(active, "wb") as f:
+        f.write(b"old journal\n")
+        f.truncate(limit + 1024)
+
+    run(root, req(CREATE_DIR, path("Z:\\First")))
+    check(os.path.getsize(archive) == limit and open(archive, "rb").readline() == b"old journal\n",
+          "legacy journal is capped when archived")
+    check("MKDIR Z:/First\n" in journal(root), "the event that triggers rotation reaches the new log")
+
+    os.truncate(active, limit)
+    run(root, req(CREATE_DIR, path("Z:\\Second")))
+    check(os.path.getsize(active) < limit and "MKDIR Z:/Second\n" in journal(root),
+          "subsequent rotation keeps the active log bounded")
+    with open(archive, "rb") as f:
+        check(os.path.getsize(archive) == limit and b"MKDIR Z:/First\n" in f.read(1024),
+              "rotation replaces the previous archive")
+
+
 # --- compound operations, Move, sync on close ---
 
 J = 0xA5A5A5A5      # words the server must ignore
@@ -1699,7 +1721,8 @@ def main():
     TMP = os.environ.get("TMPDIR") or "/tmp"
     tests = [test_basic, test_copy_up_whiteout, test_multi_fragment, test_slots, test_malformed,
              test_escapes, test_drives, test_fixed_ops, test_handles, test_replay_file,
-             test_combined_read, test_combined_write, test_combined_write_validates_before_open,
+             test_journal_rotation, test_combined_read, test_combined_write,
+             test_combined_write_validates_before_open,
              test_combined_read_ex, test_duplicate_separators, test_move,
              test_move_preserves_destination_on_failure, test_recreated_directory_stays_empty,
              test_sync_close, test_single_ops,
