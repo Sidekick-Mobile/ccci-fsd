@@ -969,7 +969,23 @@ static void cx_run(struct fsd *fsd, struct cx *c, uint8_t *buf, size_t cap)
 	struct fsd_path p;
 	int r;
 
+	/* Reject malformed writes before an open can create or truncate a file. */
+	if (!is_read && (c->mask & CX_WRITE) && c->len > c->data_len) {
+		h = handle_get(fsd, c->handle);
+		r = FS_PARAM;
+		goto fail;
+	}
 	if (c->open) {
+		if (!is_read && (c->mask & CX_SEEK)) {
+			if (c->whence > SEEK_END) {
+				r = FS_PARAM;
+				goto fail_open;
+			}
+			if (c->off < 0 && (c->whence != SEEK_END || (c->flags & FS_O_TRUNC))) {
+				r = FS_GENERAL;
+				goto fail_open;
+			}
+		}
 		r = path_arg(fsd, c->op, c->path, &p);
 		if (r) {
 			r = cx_path_err(r, c->path);
@@ -985,11 +1001,6 @@ static void cx_run(struct fsd *fsd, struct cx *c, uint8_t *buf, size_t cap)
 	}
 	h = handle_get(fsd, c->handle);
 
-	/* question 23: never write past the data argument */
-	if (!is_read && (c->mask & CX_WRITE) && c->len > c->data_len) {
-		r = FS_PARAM;
-		goto fail;
-	}
 	if (is_read && (c->mask & CX_SIZE)) {
 		uint64_t size = 0;
 

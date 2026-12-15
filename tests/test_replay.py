@@ -763,12 +763,12 @@ def test_combined_write(root):
         (15, r_write(0, -19, -1, 0), "0x1024 unknown drive -19"),
         (16, r_write(0, -16, -1, 0), "0x1024 .. -16"),
         (17, r_write(0x05, -30, 1, -1), "0x1024 write to W: -30, count -1"),
-        (19, r_write(0x01, -2, 1, 0), "0x1024 length beyond the data -2"),
+        (19, r_write(0, -2, -1, 0), "0x1024 length beyond the data rejected before open"),
         (21, r_write(0, -10, 50, 0), "0x1024 bad handle -10"),
         (23, r_write(0x10, 0, 1, 0), "0x1024 close only"),
         (25, r_write(0x35, 0, 1, 2), "0x1024 write to an ro/ file"),
-        (26, r_write(0x01, -2, 1, 0), "0x1024 bad whence -2"),
-        (27, r_write(0x01, -18, 1, 0), "0x1024 negative position -18"),
+        (26, r_write(0, -2, -1, 0), "0x1024 bad whence rejected before open"),
+        (27, r_write(0, -18, -1, 0), "0x1024 negative position rejected before open"),
         (28, r_write(0x35, 0, 1, 2), "0x1024 writes word 7 bytes"),
         (29, r_write(0x35, 0, 1, 1), "0x1024 write beyond the end"),
         (30, r_write(0x05, -16, 1, -1), "0x1024 write through a read-only handle -16"),
@@ -809,6 +809,29 @@ def test_combined_write(root):
     ])
     check("REFUSED PROTECT write X:/CAL" in journal(root), "0x1024 -p refusal journaled")
     check(open(os.path.join(root, "rw/protect_f/md/CAL"), "rb").read() == b"CAL!", "0x1024 -p: X: unchanged")
+
+
+def test_combined_write_validates_before_open(root):
+    rw = os.path.join(root, "rw/nvdata/md")
+    os.makedirs(rw)
+    with open(os.path.join(rw, "file"), "wb") as f:
+        f.write(b"original")
+
+    existing = "Z:\\file"
+    replies = run(root, cwrite(existing, b"ab", mask=0x35, flags=O_TRUNC, length=10) +
+                  cwrite(existing, b"ab", mask=0x35, flags=O_TRUNC, whence=3, length=2) +
+                  cwrite(existing, b"ab", mask=0x35, flags=O_TRUNC, whence=2, off=-1, length=2) +
+                  cwrite("Z:\\new", b"ab", mask=0x35, flags=O_CREATE, length=10))
+    check([reply.raw for reply in replies] ==
+          [r_write(0, -2, -1, 0), r_write(0, -2, -1, 0),
+           r_write(0, -18, -1, 0), r_write(0, -2, -1, 0)], "invalid writes perform no steps")
+    check(open(os.path.join(rw, "file"), "rb").read() == b"original", "no truncation on rejection")
+    check(not os.path.exists(os.path.join(rw, "new")), "no file created on rejection")
+
+    replies = run(root, req(OPEN, path(existing), 0) +
+                  cwrite(existing, b"ab", mask=0x35, handle=1, length=10) + req(CLOSE, 1))
+    check(replies[1].raw == r_write(0, -2, 1, 0) and replies[2].ret == -10,
+          "invalid write still closes a supplied handle")
 
 
 def test_combined_read_ex(root):
@@ -1075,14 +1098,14 @@ def test_sync_close(root):
     fr += req(OPEN, path("Z:\\S3"), O_CREATE) + req(CLOSE_ALL)
     fr += req(OPEN, path("Z:\\S5"), O_CREATE) + req(SHUTDOWN)
     fr += cwrite("Z:\\S4", b"ab", mask=0x35, flags=O_CREATE, length=2)
-    fr += cwrite("Z:\\S6", b"ab", mask=0x35, flags=O_CREATE, length=9)       # fails, closed
+    fr += cwrite("Z:\\S6", b"ab", mask=0x35, flags=O_CREATE, length=9)       # fails before open
     fr += cread("Z:\\NVRAM\\NVD_IMEI\\MP0B_001", mask=0x0F, flags=O_RDONLY | O_COMMIT, length=1)
     fr += req(OPEN, path("Z:\\NVRAM"), O_DIR | O_CREATE) + req(CLOSE, 1)
     r = run(root, fr, ["-v"])
     err = LAST_ERR.decode(errors="replace")
     lines = [l.split("t2-ccci-fsd: ", 1)[-1] for l in err.splitlines()]
     syncs = [l[5:] for l in lines if l.startswith("sync ")]
-    check(syncs == ["Z:/S1", "Z:/S2", "Z:/NVRAM/NVD_IMEI/MP0B_001", "Z:/S4", "Z:/S6",
+    check(syncs == ["Z:/S1", "Z:/S2", "Z:/NVRAM/NVD_IMEI/MP0B_001", "Z:/S4",
                     "Z:/NVRAM/NVD_IMEI/MP0B_001"], "sync on close: %r" % syncs)
     check(all(x.ret >= 0 for x in r if x.op in (OPEN, CLOSE)), "closes succeed")
     check(not any("fsync" in l for l in lines), "no sync failures")
@@ -1633,7 +1656,8 @@ def main():
     TMP = os.environ.get("TMPDIR") or "/tmp"
     tests = [test_basic, test_copy_up_whiteout, test_multi_fragment, test_slots, test_malformed,
              test_escapes, test_drives, test_fixed_ops, test_handles, test_replay_file,
-             test_combined_read, test_combined_write, test_combined_read_ex, test_duplicate_separators, test_move,
+             test_combined_read, test_combined_write, test_combined_write_validates_before_open,
+             test_combined_read_ex, test_duplicate_separators, test_move,
              test_move_preserves_destination_on_failure, test_sync_close, test_single_ops,
              test_attributes, test_file_detail,
              test_find, test_get_disk_info, test_get_drive, test_absent_drives]
