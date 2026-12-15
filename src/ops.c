@@ -497,14 +497,24 @@ static int file_size(struct fsd_handle *h, uint64_t *size)
 	return FS_OK;
 }
 
+static int seek_position(uint64_t base, int32_t off, uint64_t *position)
+{
+	uint64_t pos = base + off;
+
+	/* This also catches negative results that wrapped around. */
+	if (pos > INT64_MAX)
+		return FS_GENERAL;
+	*position = pos;
+	return FS_OK;
+}
+
 /*
  * whence 0/1/2, others -2; beyond the end is allowed, a
  * negative position is -18
  */
 static int seek_to(struct fsd_handle *h, int32_t off, uint32_t whence)
 {
-	uint64_t size;
-	int64_t base, pos;
+	uint64_t base, size;
 	int r;
 
 	if (h->is_dir)
@@ -517,19 +527,15 @@ static int seek_to(struct fsd_handle *h, int32_t off, uint32_t whence)
 		base = 0;
 		break;
 	case 1:
-		base = (int64_t)h->pos;
+		base = h->pos;
 		break;
 	case 2:
-		base = (int64_t)size;
+		base = size;
 		break;
 	default:
 		return FS_PARAM;
 	}
-	pos = base + off;
-	if (pos < 0)
-		return FS_GENERAL;
-	h->pos = (uint64_t)pos;
-	return FS_OK;
+	return seek_position(base, off, &h->pos);
 }
 
 /* the reply is the new position (low 32 bits) or an error */
@@ -960,6 +966,40 @@ struct cx {
 	int32_t written;	/* bytes written, -1 after a failed write */
 };
 
+/* Check a seek and the resulting write range before opening the file. */
+static int cx_check_open(struct fsd *fsd, const struct cx *c,
+			 const struct fsd_path *p, int is_read)
+{
+	int can_change_file = c->flags & (FS_O_CREATE | FS_O_TRUNC);
+	uint64_t base = 0, pos;
+	int r;
+
+	if (!(c->mask & CX_SEEK) || (c->flags & FS_O_DIR))
+		return FS_OK;
+	/* Keep the usual step status for reads whose opens cannot change files. */
+	if (is_read && !can_change_file)
+		return FS_OK;
+	if (c->whence > SEEK_END)
+		return FS_PARAM;
+	if (c->whence == SEEK_END && !(c->flags & FS_O_TRUNC)) {
+		struct fsd_lookup lk;
+
+		/* Without create, this seek can safely run after the open. */
+		if (!(c->flags & FS_O_CREATE))
+			return FS_OK;
+		r = sb_lookup(fsd, p, &lk);
+		if (r)
+			return r;
+		base = lk.size;
+	}
+	r = seek_position(base, c->off, &pos);
+	if (r)
+		return r;
+	if (can_change_file && !is_read && (c->mask & CX_WRITE) && pos + c->len > FSD_FILE_MAX)
+		return FS_DISK_FULL;
+	return FS_OK;
+}
+
 /*
  * Run the steps in their fixed order; the first failure stops the
  * sequence and closes the handle (also one the modem passed in).
@@ -978,19 +1018,14 @@ static void cx_run(struct fsd *fsd, struct cx *c, uint8_t *buf, size_t cap)
 		goto fail;
 	}
 	if (c->open) {
-		if (!is_read && (c->mask & CX_SEEK)) {
-			if (c->whence > SEEK_END) {
-				r = FS_PARAM;
-				goto fail_open;
-			}
-			if (c->off < 0 && (c->whence != SEEK_END || (c->flags & FS_O_TRUNC))) {
-				r = FS_GENERAL;
-				goto fail_open;
-			}
-		}
 		r = path_arg(fsd, c->op, c->path, &p);
 		if (r) {
 			r = cx_path_err(r, c->path);
+			goto fail_open;
+		}
+		r = cx_check_open(fsd, c, &p, is_read);
+		if (r) {
+			r = cx_err(r);
 			goto fail_open;
 		}
 		r = open_handle(fsd, &p, c->flags);

@@ -871,6 +871,39 @@ def test_combined_write_validates_before_open(root):
           "invalid write still closes a supplied handle")
 
 
+def test_compound_position_preflight(root):
+    rw = os.path.join(root, "rw/nvdata/md")
+    os.makedirs(rw)
+    with open(os.path.join(rw, "file"), "wb") as f:
+        f.write(b"original")
+
+    existing, missing = "Z:\\file", "Z:\\missing"
+    limit = 64 * 1024 * 1024
+    replies = run(root, cwrite(existing, b"x", mask=0x35, flags=O_TRUNC, off=limit, length=1) +
+                  cread(existing, mask=0x1F, flags=O_TRUNC, size=7, whence=3, length=1) +
+                  cread_ex(existing, mask=0x1F, flags=O_TRUNC, whence=2, off=-1, length=1) +
+                  cwrite(missing, b"x", mask=0x35, flags=O_CREATE, whence=2, off=-1, length=1) +
+                  cread(missing, mask=0x1F, flags=O_CREATE, whence=2, off=-1, length=1))
+    expect(replies, [
+        (0, r_write(0, -18, -1, 0), "oversized truncate/write fails before open"),
+        (1, r_read(0, -2, 7), "invalid truncate/read seek mode fails before open"),
+        (2, r_read_ex(0, -18, 0, b"", -1), "negative truncate/read from end fails before open"),
+        (3, r_write(0, -18, -1, 0), "negative create/write from end fails before open"),
+        (4, r_read(0, -18, 0), "negative create/read from end fails before open"),
+    ])
+    check(open(os.path.join(rw, "file"), "rb").read() == b"original", "invalid seeks preserve existing content")
+    check(not os.path.exists(os.path.join(rw, "missing")), "invalid seeks do not create a file")
+
+    replies = run(root, cwrite(existing, b"!", mask=0x35, flags=O_CREATE, whence=2, off=-1, length=1) +
+                  cread(existing, mask=0x1F, flags=O_CREATE, whence=2, off=-2, length=2) +
+                  cread(existing, mask=0x1F, flags=O_TRUNC, whence=2, length=1))
+    expect(replies, [
+        (0, r_write(0x35, 0, 1, 1), "create/write from existing end works"),
+        (1, r_read(0x1F, 0, 8, b"a!"), "create/read from existing end works"),
+        (2, r_read(0x1F, 0, 0), "valid truncate/read preserves the open semantics"),
+    ])
+
+
 def test_combined_read_ex(root):
     big = bytes(Rng(9).randrange(256) for _ in range(0x5000))
     with open(os.path.join(root, "ro/nvdata/md/BIGR"), "wb") as f:
@@ -1722,7 +1755,7 @@ def main():
     tests = [test_basic, test_copy_up_whiteout, test_multi_fragment, test_slots, test_malformed,
              test_escapes, test_drives, test_fixed_ops, test_handles, test_replay_file,
              test_journal_rotation, test_combined_read, test_combined_write,
-             test_combined_write_validates_before_open,
+             test_combined_write_validates_before_open, test_compound_position_preflight,
              test_combined_read_ex, test_duplicate_separators, test_move,
              test_move_preserves_destination_on_failure, test_recreated_directory_stays_empty,
              test_sync_close, test_single_ops,
