@@ -1233,6 +1233,55 @@ def test_move_removes_deep_tree(root):
     check(os.listdir(rw) == ["t"], "Move removes the staging tree before returning")
 
 
+def test_delete_detaches_tree_before_cleanup(root):
+    if os.geteuid() == 0:
+        return  # The failure relies on ordinary directory permissions.
+
+    rw = os.path.join(root, "rw/nvdata/md")
+    blocked = os.path.join(rw, "tree/blocked")
+    os.makedirs(blocked)
+    with open(os.path.join(rw, "tree/file"), "wb") as f:
+        f.write(b"old")
+    ro = os.path.join(root, "ro/nvdata/md/tree")
+    os.makedirs(ro)
+    with open(os.path.join(ro, "factory"), "wb"):
+        pass
+
+    os.chmod(blocked, 0)
+    try:
+        file = path("Z:\\tree\\file")
+        replies = run(root, req(OPEN, file, 0) + mv(ORIG_S, "Z:\\tree", 0x10002) +
+                      req(GET_ATTR, file) + req(WRITE, 1, b"new", 3) +
+                      req(CREATE_DIR, path("Z:\\tree")) + req(GET_ATTR, path("Z:\\tree\\factory")))
+        check([reply.ret for reply in replies] == [1, 0, -9, -16, 0, -9],
+              "deleting a tree hides its contents and invalidates handles despite cleanup failure")
+        check("could not discard deleted directory" in LAST_ERR.decode(), "cleanup failure is reported")
+        check(any(name.startswith(".t2fsd.tmp.") for name in os.listdir(rw)), "detached tree awaits recovery")
+    finally:
+        for name in os.listdir(rw):
+            child = os.path.join(rw, name, "blocked")
+            if os.path.isdir(child):
+                os.chmod(child, 0o700)
+
+    run(root, [])
+    check(not any(name.startswith(".t2fsd.tmp.") for name in os.listdir(rw)),
+          "startup retries cleanup of the detached tree")
+
+    parent = os.path.join(rw, "parent")
+    os.makedirs(os.path.join(parent, "tree"))
+    with open(os.path.join(parent, "tree/file"), "wb") as f:
+        f.write(b"old")
+    os.chmod(parent, 0o555)
+    try:
+        file = path("Z:\\parent\\tree\\file")
+        replies = run(root, req(OPEN, file, 0) + mv(ORIG_S, "Z:\\parent\\tree", 0x10002) +
+                      req(GET_ATTR, file) + req(WRITE, 1, b"new", 3))
+        check([reply.ret for reply in replies] == [1, -16, 0, 0],
+              "failure to detach leaves the entire tree and its handles intact")
+    finally:
+        os.chmod(parent, 0o700)
+
+
 def test_staging_recovery(root):
     rw = os.path.join(root, "rw/nvdata/md")
     staged_dir = os.path.join(rw, "parent/.t2fsd.tmp.99.0")
@@ -1897,6 +1946,7 @@ def main():
              test_combined_write_validates_before_open, test_compound_position_preflight,
              test_combined_read_ex, test_duplicate_separators, test_move,
              test_move_preserves_destination_on_failure, test_move_removes_deep_tree,
+             test_delete_detaches_tree_before_cleanup,
              test_staging_recovery, test_staging_recovery_respects_protection,
              test_recreated_directory_stays_empty,
              test_sync_close, test_single_ops,

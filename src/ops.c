@@ -755,7 +755,7 @@ static int delete_entry(struct fsd *fsd, const struct fsd_path *p,
 	r = may_modify(fsd, p, "delete");
 	if (r)
 		return r;
-	/* whiteout first: a failed unlink then still shows the rw/ entry */
+	/* Keep any factory entry hidden when the writable name is removed. */
 	if (lk->in_ro) {
 		r = sb_whiteout(fsd, p, 1);
 		if (r)

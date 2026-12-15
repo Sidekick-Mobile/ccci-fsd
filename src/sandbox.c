@@ -47,7 +47,9 @@ struct fsd_open_how {
 #define FSD_RESOLVE (FSD_RESOLVE_NO_XDEV | FSD_RESOLVE_NO_MAGICLINKS | \
 		     FSD_RESOLVE_NO_SYMLINKS | FSD_RESOLVE_BENEATH)
 
+#define FSD_RENAME_NOREPLACE	0x01
 #define FSD_RENAME_EXCHANGE	0x02
+#define TMP_NAME_SIZE		64
 /* Each component needs at least a separator and one character after "Z:". */
 #define FSD_MAX_DEPTH		((FSD_PATH_CHARS - 2) / 2)
 
@@ -495,12 +497,18 @@ int sb_stat(struct fsd *fsd, const struct fsd_path *p, enum fsd_layer layer,
 	return stat_at(lfd, p->rel, st);
 }
 
+static void temp_name(struct fsd *fsd, char name[TMP_NAME_SIZE])
+{
+	snprintf(name, TMP_NAME_SIZE, FSD_TMP_PREFIX "%ld.%u", (long)getpid(),
+		 fsd->tmp_seq++);
+}
+
 /* Copy exactly *size bytes, or to EOF for UINT64_MAX, before publishing. */
 int sb_install_copy(struct fsd *fsd, const struct fsd_path *p, int src_fd,
 		    int replace_dir, uint64_t *size, uint32_t *crc)
 {
 	struct fsd_drive *d = p->drv;
-	char tmp[64], buf[16384];
+	char tmp[TMP_NAME_SIZE], buf[16384];
 	uint64_t off = 0;
 	const char *name;
 	int r, pfd, tfd;
@@ -511,8 +519,7 @@ int sb_install_copy(struct fsd *fsd, const struct fsd_path *p, int src_fd,
 	pfd = open_parent(d->rw_fd, p->rel, &name);
 	if (pfd < 0)
 		return pfd;
-	snprintf(tmp, sizeof(tmp), FSD_TMP_PREFIX "%ld.%u", (long)getpid(),
-		 fsd->tmp_seq++);
+	temp_name(fsd, tmp);
 	tfd = sb_openat2(pfd, tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
 	if (tfd < 0) {
 		close(pfd);
@@ -702,13 +709,13 @@ static void recover_staging(struct fsd *fsd, int pfd, const char *name, int dept
 	closedir(dir);
 }
 
-/* remove a directory tree (or a file) in rw/ */
+/* Detach the tree from the modem's view before attempting cleanup. */
 int sb_rmtree(struct fsd *fsd, const struct fsd_path *p)
 {
+	char tmp[TMP_NAME_SIZE];
 	const char *name;
-	int r, pfd;
+	int r = 0, pfd;
 
-	(void)fsd;
 	if (p->drv->rw_fd < 0)
 		return -EROFS;
 	if (!*p->rel)
@@ -716,7 +723,17 @@ int sb_rmtree(struct fsd *fsd, const struct fsd_path *p)
 	pfd = open_parent(p->drv->rw_fd, p->rel, &name);
 	if (pfd < 0)
 		return pfd;
-	r = rm_at(pfd, name, 0);
+	temp_name(fsd, tmp);
+	if (syscall(SYS_renameat2, pfd, name, pfd, tmp, FSD_RENAME_NOREPLACE)) {
+		r = -errno;
+	} else {
+		int cleanup = rm_at(pfd, tmp, 0);
+
+		/* The delete has committed. Startup recovery can retry cleanup. */
+		if (cleanup)
+			fsd_log(fsd, 0, "could not discard deleted directory %s: %s",
+				tmp, strerror(-cleanup));
+	}
 	close(pfd);
 	return r;
 }
