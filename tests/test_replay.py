@@ -1088,6 +1088,31 @@ def test_move_preserves_destination_on_failure(root):
     check(not any(name.startswith(".t2fsd.tmp.") for name in os.listdir(rw)), "old tree cleaned up")
 
 
+def test_recreated_directory_stays_empty(root):
+    ro = os.path.join(root, "ro/nvdata/md/old")
+    os.makedirs(os.path.join(ro, "deep"))
+    for name in ("factory", "deep/file"):
+        with open(os.path.join(ro, name), "wb") as f:
+            f.write(b"factory")
+
+    directory = "Z:\\old"
+    factory = path(directory + "\\factory")
+    remove = mv("Z:\\NVRAM\\ORIG", directory, 0x10002)
+    create = req(CREATE_DIR, path(directory))
+    for expected in (0, -9):
+        replies = run(root, req(GET_ATTR, factory) + remove + create + req(GET_ATTR, factory))
+        check([reply.ret for reply in replies] == [expected, 0, 0, -9],
+              "recreating a deleted directory keeps factory entries hidden")
+
+    new = path(directory + "\\new")
+    replies = run(root, req(GET_ATTR, path(directory + "\\deep\\file")) +
+                  ff(directory + "\\factory*") + req(OPEN, new, O_CREATE) + req(CLOSE, 1) +
+                  ff(directory + "\\new"))
+    check([reply.ret for reply in replies] == [-9, -6, 1, 0, 1],
+          "the opaque directory persists across runs and exposes new entries")
+    check(open(os.path.join(ro, "factory"), "rb").read() == b"factory", "factory tree remains intact")
+
+
 def test_sync_close(root):
     fr = []
     fr += req(OPEN, path("Z:\\S1"), O_CREATE) + req(CLOSE, 1)
@@ -1658,7 +1683,8 @@ def main():
              test_escapes, test_drives, test_fixed_ops, test_handles, test_replay_file,
              test_combined_read, test_combined_write, test_combined_write_validates_before_open,
              test_combined_read_ex, test_duplicate_separators, test_move,
-             test_move_preserves_destination_on_failure, test_sync_close, test_single_ops,
+             test_move_preserves_destination_on_failure, test_recreated_directory_stays_empty,
+             test_sync_close, test_single_ops,
              test_attributes, test_file_detail,
              test_find, test_get_disk_info, test_get_drive, test_absent_drives]
     for t in tests:

@@ -730,8 +730,7 @@ static int op_create_dir(struct fsd *fsd, const struct fsd_args *a,
 	r = sb_mkdir(fsd, &p);
 	if (r)
 		return sb_errno_to_fs(fsd, r, &p, FS_PATH_NOT_FOUND);
-	if (lk.whiteout)
-		sb_whiteout(fsd, &p, 0);
+	/* Keep a whiteout so this directory does not merge with a deleted tree. */
 	fsd_journal(fsd, "%sMKDIR %c:/%s", ptag(p.drv), p.drv->letter, p.rel);
 	return FS_OK;
 }
@@ -758,8 +757,11 @@ static int delete_entry(struct fsd *fsd, const struct fsd_path *p,
 	}
 	if (lk->layer == LAYER_RW) {
 		r = lk->is_dir ? sb_rmtree(fsd, p) : sb_unlink(fsd, p);
-		if (r)
+		if (r) {
+			if (lk->in_ro)
+				sb_whiteout(fsd, p, 0);
 			return sb_errno_to_fs(fsd, r, p, FS_NOT_FOUND);
+		}
 	}
 	handles_stale(fsd, p, 0, lk->is_dir);
 	fsd_journal(fsd, "%sDELETE%s %c:/%s%s", ptag(p->drv),

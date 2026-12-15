@@ -7,6 +7,7 @@
  * ever opened O_RDONLY (or O_PATH). ROOT/rw/<drive dir> holds what the
  * modem creates or changes. The merged view: an entry in rw/ wins, a
  * whiteout in rw/ hides the ro/ entry of that name, otherwise ro/.
+ * A directory recreated over a whiteout also hides its ro/ subtree.
  *
  * Every lookup is an openat2() below a layer directory with
  * RESOLVE_BENEATH | RESOLVE_NO_XDEV | RESOLVE_NO_SYMLINKS |
@@ -290,7 +291,7 @@ int sb_lookup(struct fsd *fsd, const struct fsd_path *p,
 				rw = 1;
 			else if (r != -ENOENT && r != -ENOTDIR)
 				return sb_errno_to_fs(fsd, r, p, FS_NOT_FOUND);
-			if (!rw) {
+			if (!rw || (ro_dir && S_ISDIR(st_rw.st_mode))) {
 				char wh[FSD_REL_MAX + 16], parent[FSD_REL_MAX];
 				const char *name = split_rel(prefix, parent);
 
