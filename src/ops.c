@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * t2-ccci-fsd: the file operations and their return codes.
+ * Sidekick added the MT6797 disk geometry reply on 2026-12-14.
  *
  * Copyright (c) 2026 serlk <22211586+Serlk@users.noreply.github.com>
  */

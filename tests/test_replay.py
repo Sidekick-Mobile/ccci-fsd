@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Sidekick added MT6797 disk geometry and separator tests on 2026-12-14.
 # Copyright (c) 2026 serlk <22211586+Serlk@users.noreply.github.com>
 #
 # Host test for t2-ccci-fsd: builds request fragments, runs the offline
