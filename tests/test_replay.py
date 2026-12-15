@@ -586,6 +586,20 @@ def test_replay_file(root):
         check(rc != 0 and b"not a character device" in err, "block device refused as port")
 
 
+def test_replay_output_error(root):
+    if not os.path.exists("/dev/full"):
+        return
+
+    recording = os.path.join(root, "recording")
+    query = req(GET_ATTR, path("Z:\\NVRAM"))[0]
+    for count in (1, 114, 115, 228):
+        with open(recording, "wb") as f:
+            f.write((u32(len(query)) + query) * count)
+        rc, err = spawn([BIN, "-r", root, "-R", recording, "-o", "/dev/full"])
+        check(rc == 1, "replay returns an error after losing replies (%d requests)" % count)
+        check(b"reply not sent" in err or b"/dev/full:" in err, "output failure is reported")
+
+
 def test_journal_rotation(root):
     limit = 1024 * 1024
     active = os.path.join(root, "journal.log")
@@ -1795,7 +1809,7 @@ def main():
     TMP = os.environ.get("TMPDIR") or "/tmp"
     tests = [test_basic, test_copy_up_whiteout, test_multi_fragment, test_slots, test_malformed,
              test_escapes, test_drives, test_fixed_ops, test_handles, test_replay_file,
-             test_journal_rotation, test_combined_read, test_combined_write,
+             test_replay_output_error, test_journal_rotation, test_combined_read, test_combined_write,
              test_combined_write_validates_before_open, test_compound_position_preflight,
              test_combined_read_ex, test_duplicate_separators, test_move,
              test_move_preserves_destination_on_failure, test_move_removes_deep_tree,

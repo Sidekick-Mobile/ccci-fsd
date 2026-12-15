@@ -280,14 +280,19 @@ static int replay(struct fsd *fsd, const char *in_path, const char *out_path)
 				goto done;
 			}
 		}
-		if (len <= sizeof(buf))
+		if (len <= sizeof(buf)) {
 			fsd_feed(fsd, buf, len);
+			if (ferror(out))
+				break;
+		}
 	}
 done:
-	if (ferror(in))
+	if (ferror(in) || ferror(out))
 		ret = 1;
-	if (fclose(out))
+	if (fclose(out)) {
+		fsd_log(fsd, 0, "%s: %s", out_path, strerror(errno));
 		ret = 1;
+	}
 	fclose(in);
 	return ret;
 }
