@@ -1848,6 +1848,31 @@ def test_find_with_many_whiteouts(root):
               "enumeration still lists visible files in each layer")
 
 
+def test_find_propagates_factory_read_errors(root):
+    if os.geteuid() == 0:
+        return  # The failure relies on ordinary directory permissions.
+
+    ro = os.path.join(root, "ro/nvdata/md")
+    rw = os.path.join(root, "rw/nvdata/md")
+    blocked = os.path.join(ro, "blocked")
+    os.makedirs(blocked)
+    for name in ("blocked", "plain", "only-rw"):
+        os.makedirs(os.path.join(rw, name))
+    for parent, name in ((blocked, "exists"), (ro, "plain"),
+                         (os.path.join(rw, "plain"), "file"), (os.path.join(rw, "only-rw"), "file")):
+        with open(os.path.join(parent, name), "wb"):
+            pass
+
+    os.chmod(blocked, 0o111)
+    try:
+        replies = run(root, req(GET_ATTR, path("Z:\\blocked\\exists")) + ff("Z:\\blocked\\*") +
+                      ff("Z:\\plain\\file") + ff("Z:\\only-rw\\file"))
+        check([reply.ret for reply in replies] == [0, -16, 1, 2],
+              "enumeration reports unreadable factory directories and still lists writable-only directories")
+    finally:
+        os.chmod(blocked, 0o700)
+
+
 def test_get_disk_info(root):
     os.rmdir(os.path.join(root, "ro/protect_s/md"))
     before = tree_hash(os.path.join(root, "ro"))
@@ -1969,7 +1994,8 @@ def main():
              test_recreated_directory_stays_empty,
              test_sync_close, test_single_ops,
              test_attributes, test_file_detail,
-             test_find, test_find_with_many_whiteouts, test_get_disk_info, test_get_drive,
+             test_find, test_find_with_many_whiteouts, test_find_propagates_factory_read_errors,
+             test_get_disk_info, test_get_drive,
              test_absent_drives]
     for t in tests:
         root = new_root()

@@ -1744,7 +1744,7 @@ static void op_find_first(struct fsd *fsd, unsigned int slot,
 		c.layer = LAYER_RO;
 		r = sb_readdir(fsd, &p, LAYER_RO, find_collect, &c);
 		/* under an rw/ directory a missing or plain ro/ entry is fine */
-		if (r && lk.layer == LAYER_RO) {
+		if (r && (lk.layer != LAYER_RW || (r != -ENOENT && r != -ENOTDIR))) {
 			r = cx_err(sb_errno_to_fs(fsd, r, &p, FS_NOT_FOUND));
 			goto out;
 		}
