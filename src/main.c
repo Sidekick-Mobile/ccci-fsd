@@ -208,6 +208,36 @@ static int replay_send(struct fsd *fsd, const uint8_t *frag, size_t len)
 	return 0;
 }
 
+static FILE *replay_output(struct fsd *fsd, FILE *in, const char *path)
+{
+	struct stat input, output;
+	FILE *out;
+	int fd;
+
+	/* Check the opened files before truncating, including paths that alias. */
+	fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+	if (fd < 0)
+		goto error;
+	if (fstat(fileno(in), &input) || fstat(fd, &output))
+		goto error;
+	if (input.st_dev == output.st_dev && input.st_ino == output.st_ino) {
+		fsd_log(fsd, 0, "%s: replay input and output are the same file", path);
+		close(fd);
+		return NULL;
+	}
+	if (S_ISREG(output.st_mode) && ftruncate(fd, 0))
+		goto error;
+	out = fdopen(fd, "wb");
+	if (out)
+		return out;
+
+error:
+	fsd_log(fsd, 0, "%s: %s", path, strerror(errno));
+	if (fd >= 0)
+		close(fd);
+	return NULL;
+}
+
 static int replay(struct fsd *fsd, const char *in_path, const char *out_path)
 {
 	static uint8_t buf[RX_BUF];
@@ -219,9 +249,8 @@ static int replay(struct fsd *fsd, const char *in_path, const char *out_path)
 		fsd_log(fsd, 0, "%s: %s", in_path, strerror(errno));
 		return 1;
 	}
-	out = fopen(out_path, "wbe");
+	out = replay_output(fsd, in, out_path);
 	if (!out) {
-		fsd_log(fsd, 0, "%s: %s", out_path, strerror(errno));
 		fclose(in);
 		return 1;
 	}
@@ -231,27 +260,30 @@ static int replay(struct fsd *fsd, const char *in_path, const char *out_path)
 	for (;;) {
 		uint8_t lb[4];
 		size_t n = fread(lb, 1, 4, in);
-		uint32_t len;
+		uint32_t len, left;
 
 		if (!n)
 			break;
 		if (n != 4) {
 			fsd_log(fsd, 0, "replay: truncated length");
+			ret = 1;
 			break;
 		}
 		len = get_le32(lb);
-		if (len > sizeof(buf)) {
+		if (len > sizeof(buf))
 			fsd_log(fsd, 0, "drop: replay record of %u bytes", len);
-			if (fseek(in, (long)len, SEEK_CUR))
-				break;
-			continue;
+		for (left = len; left; left -= n) {
+			n = left < sizeof(buf) ? left : sizeof(buf);
+			if (fread(buf, 1, n, in) != n) {
+				fsd_log(fsd, 0, "replay: truncated record");
+				ret = 1;
+				goto done;
+			}
 		}
-		if (fread(buf, 1, len, in) != len) {
-			fsd_log(fsd, 0, "replay: truncated record");
-			break;
-		}
-		fsd_feed(fsd, buf, len);
+		if (len <= sizeof(buf))
+			fsd_feed(fsd, buf, len);
 	}
+done:
 	if (ferror(in))
 		ret = 1;
 	if (fclose(out))

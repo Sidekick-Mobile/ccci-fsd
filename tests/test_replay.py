@@ -551,15 +551,30 @@ def test_handles(root):
 
 
 def test_replay_file(root):
-    # an oversized record and a truncated last record do not stop the replay
     td = mkdtemp("fsd-replay-")
     rin, rout = os.path.join(td, "in"), os.path.join(td, "out")
     good = req(GET_ATTR, path("Z:\\NVRAM"))[0]
-    with open(rin, "wb") as f:
-        f.write(u32(0x100000) + b"\0" * 0x100000 + u32(len(good)) + good + u32(100) + b"abc")
-    rc, _ = spawn([BIN, "-r", root, "-R", rin, "-o", rout])
-    out = open(rout, "rb").read()
-    check(rc == 0 and len(out) == 4 + HDR + 4 + 8, "replay file robustness")
+    recording = u32(0x100000) + b"\0" * 0x100000 + u32(len(good)) + good
+    cmd = [BIN, "-r", root, "-R", rin, "-o"]
+    for trailer, error in ((b"", b""), (b"\0", b"truncated length"),
+                           (u32(100) + b"abc", b"truncated record"),
+                           (u32(0x100000) + b"abc", b"truncated record")):
+        with open(rin, "wb") as f:
+            f.write(recording + trailer)
+        rc, err = spawn(cmd + [rout])
+        check(rc == bool(error) and error in err, "replay reports an incomplete record")
+        check(os.path.getsize(rout) == 4 + HDR + 4 + 8,
+              "replay skips a complete oversized record and answers the valid one")
+
+    hardlink, symlink = os.path.join(td, "hardlink"), os.path.join(td, "symlink")
+    os.link(rin, hardlink)
+    os.symlink(rin, symlink)
+    original = open(rin, "rb").read()
+    for alias in (rin, hardlink, symlink):
+        rc, err = spawn(cmd + [alias])
+        check(rc == 1 and b"input and output are the same file" in err,
+              "replay rejects input and output aliases")
+        check(open(rin, "rb").read() == original, "replay preserves the source recording")
     shutil.rmtree(td)
     rc, _ = spawn([BIN, "-r", root, "-d", "/dev/null/x"])
     check(rc != 0, "missing port fails")
