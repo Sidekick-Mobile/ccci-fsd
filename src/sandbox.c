@@ -470,10 +470,17 @@ int sb_readdir(struct fsd *fsd, const struct fsd_path *p, enum fsd_layer layer,
 		close(fd);
 		return r;
 	}
-	while ((de = readdir(dir)))
+	for (;;) {
+		errno = 0;
+		de = readdir(dir);
+		if (!de) {
+			r = -errno;
+			break;
+		}
 		cb(ctx, de->d_name);
+	}
 	closedir(dir);
-	return 0;
+	return r;
 }
 
 /* stat the entry of one layer (GetFileDetail, find records) */

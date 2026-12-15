@@ -1747,6 +1747,27 @@ def _test_find(root):
     os.environ["TZ"] = "UTC0"
 
 
+def test_find_with_many_whiteouts(root):
+    ro = os.path.join(root, "ro/nvdata/md/many")
+    rw = os.path.join(root, "rw/nvdata/md/many")
+    os.makedirs(ro)
+    os.makedirs(rw)
+    for i in range(4097):
+        name = "hidden%d" % i
+        with open(os.path.join(ro, name), "wb"), open(os.path.join(rw, ".t2fsd.wh." + name), "wb"):
+            pass
+    with open(os.path.join(ro, "visible-ro"), "wb"), open(os.path.join(rw, "visible-rw"), "wb"):
+        pass
+
+    replies = run(root, req(GET_ATTR, path("Z:\\many\\hidden4096")) + ff("Z:\\many\\hidden*") +
+                  ff("Z:\\many\\visible*") + fn(1) + fn(1))
+    check([reply.ret for reply in replies] == [-9, -6, 1, 0, -6],
+          "Find and GetAttributes both hide deleted files beyond the whiteout cap")
+    if replies[2].ret > 0:
+        check(listing(replies, 2)[0] == ["visible-rw", "visible-ro"],
+              "enumeration still lists visible files in each layer")
+
+
 def test_get_disk_info(root):
     os.rmdir(os.path.join(root, "ro/protect_s/md"))
     before = tree_hash(os.path.join(root, "ro"))
@@ -1865,7 +1886,8 @@ def main():
              test_staging_recovery, test_recreated_directory_stays_empty,
              test_sync_close, test_single_ops,
              test_attributes, test_file_detail,
-             test_find, test_get_disk_info, test_get_drive, test_absent_drives]
+             test_find, test_find_with_many_whiteouts, test_get_disk_info, test_get_drive,
+             test_absent_drives]
     for t in tests:
         root = new_root()
         before = failures

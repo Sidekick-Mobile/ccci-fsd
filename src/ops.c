@@ -1438,6 +1438,8 @@ static void names_add(struct namelist *l, const char *name, uint8_t layer)
 }
 
 struct find_collect {
+	struct fsd *fsd;
+	const struct fsd_path *dir;
 	struct namelist *l;
 	struct namelist *wh;	/* names whited out in rw/ */
 	uint32_t rw_n;		/* entries that came from rw/ */
@@ -1460,8 +1462,21 @@ static void find_collect(void *ctx, const char *name)
 		struct namelist rw = *c->l;
 
 		rw.n = c->rw_n;	/* only the rw/ names hide ro/ ones */
-		if (names_has(&rw, name) || names_has(c->wh, name))
+		if (names_has(&rw, name))
 			return;
+		if (c->wh->full) {
+			struct fsd_path p = { .drv = c->dir->drv };
+			struct fsd_lookup lk;
+			const char *dir = c->dir->rel;
+			int n = snprintf(p.rel, sizeof(p.rel), "%s%s%s", dir, *dir ? "/" : "", name);
+
+			/* An incomplete whiteout list cannot prove visibility. */
+			if (n < 0 || (size_t)n >= sizeof(p.rel) ||
+			    sb_lookup(c->fsd, &p, &lk) || lk.layer != LAYER_RO)
+				return;
+		} else if (names_has(c->wh, name)) {
+			return;
+		}
 	}
 	names_add(c->l, name, c->layer);
 }
@@ -1711,6 +1726,8 @@ static void op_find_first(struct fsd *fsd, unsigned int slot,
 	f->drv = p.drv;
 	memcpy(f->dir, p.rel, sizeof(f->dir));
 
+	c.fsd = fsd;
+	c.dir = &p;
 	c.l = &f->l;
 	c.wh = &wh;
 	c.rw_n = 0;
