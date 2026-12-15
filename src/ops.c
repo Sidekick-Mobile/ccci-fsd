@@ -1793,7 +1793,7 @@ static void op_get_disk_info(struct fsd *fsd, unsigned int slot,
 		goto reply;
 
 	read_only = drive_ro(fsd, path.drv) || path.drv->rw_fd < 0;
-	fd = read_only ? path.drv->ro_fd : path.drv->rw_fd;
+	fd = read_only && path.drv->ro_fd >= 0 ? path.drv->ro_fd : path.drv->rw_fd;
 	if (fd < 0) {
 		ret = FS_PATH_NOT_FOUND;
 		goto reply;

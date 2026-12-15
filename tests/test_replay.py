@@ -1591,11 +1591,13 @@ def _test_find(root):
 
 
 def test_get_disk_info(root):
+    os.rmdir(os.path.join(root, "ro/protect_s/md"))
     before = tree_hash(os.path.join(root, "ro"))
     queries = sum([
         req(GET_DISK_INFO, path("Z:\\"), 3),
         req(GET_DISK_INFO, path("W:\\"), 1),
         req(GET_DISK_INFO, path("X:\\"), 3),
+        req(GET_DISK_INFO, path("Y:\\"), 3),
         req(GET_DISK_INFO, path("T:\\"), 3),
         req(GET_DISK_INFO, path("K:\\"), 3),
         req(GET_DISK_INFO, path("Z:\\..\\outside"), 3),
@@ -1603,7 +1605,7 @@ def test_get_disk_info(root):
         req(GET_DISK_INFO, path("Z:\\")),
     ], [])
     r = run(root, queries, ["-p"])
-    check(len(r) == 8, "GetDiskInfo emits one reply per request")
+    check(len(r) == 9, "GetDiskInfo emits one reply per request")
     check(all(x.op == GET_DISK_INFO and len(x.args) == 2 and
               len(x.args[0]) == 4 and len(x.args[1]) == 84 for x in r),
           "GetDiskInfo has two 4/84-byte reply parcels")
@@ -1612,6 +1614,7 @@ def test_get_disk_info(root):
         ("Z", "rw/nvdata/md", False),
         ("W", "ro/firmware", True),
         ("X", "ro/protect_f/md", True),
+        ("Y", "rw/protect_s/md", True),
     )):
         info = bytearray(84)
         info[24] = ord(letter)
@@ -1622,7 +1625,7 @@ def test_get_disk_info(root):
         struct.pack_into("<I", info, 64, 0 if read_only else min(stat.f_bavail, stat.f_blocks, 512))
         check(r[i].raw == stream(0, bytes(info)), "GetDiskInfo geometry for " + letter)
 
-    for i, errno in enumerate((-19, -19, -3, -2, -2), 3):
+    for i, errno in enumerate((-19, -19, -3, -2, -2), 4):
         check(r[i].raw == stream(errno, bytes(84)), "GetDiskInfo invalid query " + str(i))
     check(tree_hash(os.path.join(root, "ro")) == before, "GetDiskInfo leaves factory files unchanged")
 
