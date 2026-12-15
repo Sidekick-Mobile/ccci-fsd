@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * t2-ccci-fsd: command line, the /dev/ccci_fs loop and offline replay
+ * ccci-fsd: command line, the /dev/ccci_fs loop and offline replay
  *.
  *
  * Copyright (c) 2026 serlk <22211586+Serlk@users.noreply.github.com>
@@ -42,8 +42,8 @@ static void msleep(long ms)
 static void usage(void)
 {
 	fprintf(stderr,
-		"usage: t2-ccci-fsd [-v] -r ROOT -d /dev/ccci_fs [-p]\n"
-		"       t2-ccci-fsd [-v] -r ROOT -R requests.bin -o replies.bin [-p]\n"
+		"usage: ccci-fsd [-v] -r ROOT -d /dev/ccci_fs [-p]\n"
+		"       ccci-fsd [-v] -r ROOT -R requests.bin -o replies.bin [-p]\n"
 		"  -r ROOT  sandbox root (ro/, rw/, journal.log)\n"
 		"  -d DEV   serve the CCCI file server port\n"
 		"  -R, -o   offline replay: u32 LE length + fragment, in and out\n"

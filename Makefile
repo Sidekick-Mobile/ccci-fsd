@@ -14,8 +14,8 @@ PYTHON  ?= python3
 
 SRCS := src/main.c src/proto.c src/ops.c src/sandbox.c src/journal.c
 HDRS := src/fsd.h
-BIN  := t2-ccci-fsd
-TBIN := build/t2-ccci-fsd-asan
+BIN  := ccci-fsd
+TBIN := build/ccci-fsd-asan
 
 SAN := -fsanitize=address,undefined -fno-omit-frame-pointer \
        -fno-sanitize-recover=all

@@ -3,9 +3,9 @@
 # Sidekick added MT6797 disk geometry and separator tests on 2026-12-14.
 # Copyright (c) 2026 serlk <22211586+Serlk@users.noreply.github.com>
 #
-# Host test for t2-ccci-fsd: builds request fragments, runs the offline
+# Host test for ccci-fsd: builds request fragments, runs the offline
 # replay (-R/-o) and checks the replies, the sandbox and the journal.
-# Run with: python3 -I tests/test_replay.py path/to/t2-ccci-fsd
+# Run with: python3 -I tests/test_replay.py path/to/ccci-fsd
 
 # Use local process and temporary-directory helpers so these tests can run
 # on hosts where the stdlib math extension is unavailable.
@@ -1380,7 +1380,7 @@ def test_sync_close(root):
     fr += req(OPEN, path("Z:\\NVRAM"), O_DIR | O_CREATE) + req(CLOSE, 1)
     r = run(root, fr, ["-v"])
     err = LAST_ERR.decode(errors="replace")
-    lines = [l.split("t2-ccci-fsd: ", 1)[-1] for l in err.splitlines()]
+    lines = [l.split("ccci-fsd: ", 1)[-1] for l in err.splitlines()]
     syncs = [l[5:] for l in lines if l.startswith("sync ")]
     check(syncs == ["Z:/S1", "Z:/S2", "Z:/NVRAM/NVD_IMEI/MP0B_001", "Z:/S4",
                     "Z:/NVRAM/NVD_IMEI/MP0B_001"], "sync on close: %r" % syncs)
@@ -1978,7 +1978,7 @@ def test_absent_drives(root):
 
 def main():
     global BIN, TMP
-    BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath("t2-ccci-fsd")
+    BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath("ccci-fsd")
     TMP = os.environ.get("TMPDIR") or "/tmp"
     tests = [test_basic, test_copy_up_whiteout, test_rename_rolls_back_copy,
              test_multi_fragment, test_slots, test_malformed,

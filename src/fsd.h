@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * t2-ccci-fsd: file server for the MT6878 modem.
+ * ccci-fsd: file server for MediaTek CCCI modems.
  *
  * Copyright (c) 2026 serlk <22211586+Serlk@users.noreply.github.com>
  */

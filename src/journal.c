@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * t2-ccci-fsd: diagnostics, journal and CRC-32.
+ * ccci-fsd: diagnostics, journal and CRC-32.
  *
  * Copyright (c) 2026 serlk <22211586+Serlk@users.noreply.github.com>
  */
@@ -23,7 +23,7 @@ void fsd_log(struct fsd *fsd, int debug, const char *fmt, ...)
 	if (debug && !fsd->verbose)
 		return;
 	va_start(ap, fmt);
-	fputs("t2-ccci-fsd: ", stderr);
+	fputs("ccci-fsd: ", stderr);
 	vfprintf(stderr, fmt, ap);
 	fputc('\n', stderr);
 	va_end(ap);

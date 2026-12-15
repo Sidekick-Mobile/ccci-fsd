@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * t2-ccci-fsd: fragments, reassembly and the argument stream.
+ * ccci-fsd: fragments, reassembly and the argument stream.
  *
  * Everything that arrives here comes from the modem and is untrusted:
  * every length is checked against the bytes actually present.

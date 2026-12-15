@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * t2-ccci-fsd: drives, path validation and the ro/rw sandbox.
+ * ccci-fsd: drives, path validation and the ro/rw sandbox.
  * Sidekick added repeated separator handling on 2026-12-14.
  *
  * ROOT/ro/<drive dir> holds a read-only copy of the files and is only
