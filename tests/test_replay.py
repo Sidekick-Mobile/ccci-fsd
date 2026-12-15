@@ -1260,6 +1260,20 @@ def test_staging_recovery(root):
     check(open(outside, "rb").read() == b"secret", "recovery does not follow staging symlinks")
 
 
+def test_staging_recovery_respects_protection(root):
+    staging = [os.path.join(root, "rw", drive, "md/.t2fsd.tmp.99.0")
+               for drive in ("protect_f", "protect_s", "nvdata")]
+    for directory in staging:
+        os.makedirs(directory)
+
+    run(root, [], ["-p"])
+    check([os.path.isdir(directory) for directory in staging] == [True, True, False],
+          "protected startup recovery only cleans the unprotected drive")
+    run(root, [])
+    check(not any(os.path.exists(directory) for directory in staging),
+          "startup recovers the protected drives when protection is disabled")
+
+
 def test_recreated_directory_stays_empty(root):
     ro = os.path.join(root, "ro/nvdata/md/old")
     os.makedirs(os.path.join(ro, "deep"))
@@ -1883,7 +1897,8 @@ def main():
              test_combined_write_validates_before_open, test_compound_position_preflight,
              test_combined_read_ex, test_duplicate_separators, test_move,
              test_move_preserves_destination_on_failure, test_move_removes_deep_tree,
-             test_staging_recovery, test_recreated_directory_stays_empty,
+             test_staging_recovery, test_staging_recovery_respects_protection,
+             test_recreated_directory_stays_empty,
              test_sync_close, test_single_ops,
              test_attributes, test_file_detail,
              test_find, test_find_with_many_whiteouts, test_get_disk_info, test_get_drive,

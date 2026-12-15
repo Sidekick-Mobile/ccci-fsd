@@ -855,7 +855,7 @@ int sb_init(struct fsd *fsd, const char *root)
 		d->rw_fd = fd;
 	}
 	for (struct fsd_drive *d = drives; d->letter; d++)
-		if (d->rw_fd >= 0)
+		if (d->rw_fd >= 0 && !(d->protect && fsd->refuse_protect))
 			recover_staging(fsd, d->rw_fd, ".", 0);
 	return 0;
 }
