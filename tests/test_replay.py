@@ -482,6 +482,23 @@ def test_malformed_fragment_resets_slot(root):
     check(not os.path.exists(os.path.join(root, "rw/nvdata/md/stale")), "interrupted request is discarded")
 
 
+def test_malformed_fragment_discards_tail(root):
+    pending = req(CREATE_DIR, path("Z:\\stale"), word0=MORE)
+    malformed = struct.pack("<5I", MORE, HDR + 1, 14, 0, CREATE_DIR)
+    middle = req(CREATE_DIR, path("Z:\\middle"), word0=MORE)
+    end = req(CREATE_DIR, path("Z:\\end"))
+    other_slot = req(GET_ATTR, path("Z:\\NVRAM"), slot=1)
+    rw = os.path.join(root, "rw/nvdata/md")
+    for i, bad in enumerate((malformed, malformed[:16])):
+        new = "after%d" % i
+        replies = run(root, pending + [bad] + middle + other_slot + end + req(CREATE_DIR, path("Z:\\" + new)))
+        check([(reply.slot, reply.op, reply.ret) for reply in replies] ==
+              [(1, GET_ATTR, 0x10), (0, CREATE_DIR, 0)], "resume on this slot after dropping the tail")
+        check(os.path.isdir(os.path.join(rw, new)), "first fresh request after the tail executes")
+    check(not any(os.path.exists(os.path.join(rw, name)) for name in ("stale", "middle", "end")),
+          "continuations cannot act as independent requests")
+
+
 def test_escapes(root):
     ro_before = tree_hash(os.path.join(root, "ro"))
     names = [
@@ -1940,7 +1957,8 @@ def main():
     TMP = os.environ.get("TMPDIR") or "/tmp"
     tests = [test_basic, test_copy_up_whiteout, test_rename_rolls_back_copy,
              test_multi_fragment, test_slots, test_malformed,
-             test_malformed_fragment_resets_slot, test_escapes, test_drives, test_fixed_ops,
+             test_malformed_fragment_resets_slot, test_malformed_fragment_discards_tail,
+             test_escapes, test_drives, test_fixed_ops,
              test_handles, test_replay_file,
              test_replay_output_error, test_journal_rotation, test_combined_read, test_combined_write,
              test_combined_write_validates_before_open, test_compound_position_preflight,

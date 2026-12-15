@@ -95,6 +95,12 @@ static void reset_slot(struct fsd_slot *s)
 	s->len = 0;
 }
 
+static void discard_request(struct fsd_slot *s, uint32_t word0)
+{
+	reset_slot(s);
+	s->discard = !!(word0 & FSD_W0_MORE);
+}
+
 void fsd_reset_slots(struct fsd *fsd)
 {
 	for (unsigned int i = 0; i < FSD_SLOTS; i++)
@@ -175,18 +181,18 @@ void fsd_feed(struct fsd *fsd, const uint8_t *pkt, size_t len)
 		return;
 	}
 	s = &fsd->slot[slot];
+	word0 = get_le32(pkt);
 	if (len < FSD_HDR_LEN || len > FSD_FRAG_MAX) {
 		fsd_log(fsd, 0, "drop: packet of %zu bytes", len);
-		reset_slot(s);
+		discard_request(s, word0);
 		return;
 	}
 	word1 = get_le32(pkt + 0x04);
 	if (word1 != len) {
 		fsd_log(fsd, 0, "drop: length field %u, packet %zu", word1, len);
-		reset_slot(s);
+		discard_request(s, word0);
 		return;
 	}
-	word0 = get_le32(pkt);
 	op = get_le32(pkt + 0x10);
 
 	if (s->discard) {
@@ -212,8 +218,7 @@ void fsd_feed(struct fsd *fsd, const uint8_t *pkt, size_t len)
 		if (pl > sizeof(s->buf) - s->len) {
 			fsd_log(fsd, 0, "slot %u: request over %u bytes, dropped",
 				slot, FSD_REQ_MAX);
-			s->busy = 0;
-			s->discard = !!(word0 & FSD_W0_MORE);
+			discard_request(s, word0);
 			return;
 		}
 		memcpy(s->buf + s->len, pkt + FSD_HDR_LEN, pl);
