@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -47,6 +48,8 @@ struct fsd_open_how {
 		     FSD_RESOLVE_NO_SYMLINKS | FSD_RESOLVE_BENEATH)
 
 #define FSD_RENAME_EXCHANGE	0x02
+/* Each component needs at least a separator and one character after "Z:". */
+#define FSD_MAX_DEPTH		((FSD_PATH_CHARS - 2) / 2)
 
 static int rm_at(int pfd, const char *name, int depth);
 
@@ -626,7 +629,7 @@ static int rm_at(int pfd, const char *name, int depth)
 		return 0;
 	if (errno != EISDIR && errno != EPERM)
 		return -errno;
-	if (depth > 32)
+	if (depth >= FSD_MAX_DEPTH)
 		return -ELOOP;
 	for (int pass = 0; pass < 3; pass++) {
 		struct dirent *de;
@@ -657,6 +660,39 @@ static int rm_at(int pfd, const char *name, int depth)
 			return -errno;
 	}
 	return -ENOTEMPTY;
+}
+
+static void recover_staging(struct fsd *fsd, int pfd, const char *name, int depth)
+{
+	struct dirent *entry;
+	DIR *dir;
+	int fd;
+
+	if (depth > FSD_MAX_DEPTH)
+		return;
+	fd = sb_openat2(pfd, name, O_RDONLY | O_DIRECTORY, 0);
+	if (fd < 0)
+		return;
+	dir = fdopendir(fd);
+	if (!dir) {
+		close(fd);
+		return;
+	}
+	while ((entry = readdir(dir))) {
+		const char *child = entry->d_name;
+
+		if (!strncmp(child, FSD_TMP_PREFIX, sizeof(FSD_TMP_PREFIX) - 1)) {
+			int r = rm_at(fd, child, 0);
+
+			if (r && r != -ENOENT)
+				fsd_log(fsd, 0, "could not discard abandoned staging entry %s: %s",
+					child, strerror(-r));
+		} else if ((entry->d_type == DT_DIR || entry->d_type == DT_UNKNOWN) &&
+			   strcmp(child, ".") && strcmp(child, "..")) {
+			recover_staging(fsd, fd, child, depth + 1);
+		}
+	}
+	closedir(dir);
 }
 
 /* remove a directory tree (or a file) in rw/ */
@@ -774,6 +810,11 @@ int sb_init(struct fsd *fsd, const char *root)
 		fsd_log(fsd, 0, "%s: %s", root, strerror(errno));
 		return -1;
 	}
+	/* Staging recovery must run without another daemon using this sandbox. */
+	if (flock(fsd->root_fd, LOCK_EX | LOCK_NB)) {
+		fsd_log(fsd, 0, "%s: could not lock sandbox: %s", root, strerror(errno));
+		return -1;
+	}
 	fd = sb_openat2(fsd->root_fd, ".", O_PATH | O_DIRECTORY, 0);
 	if (fd == -ENOSYS) {
 		fsd_log(fsd, 0, "the kernel lacks openat2() (Linux 5.6+); refusing to run");
@@ -806,6 +847,9 @@ int sb_init(struct fsd *fsd, const char *root)
 		}
 		d->rw_fd = fd;
 	}
+	for (struct fsd_drive *d = drives; d->letter; d++)
+		if (d->rw_fd >= 0)
+			recover_staging(fsd, d->rw_fd, ".", 0);
 	return 0;
 }
 

@@ -9,6 +9,7 @@
 
 # Use local process and temporary-directory helpers so these tests can run
 # on hosts where the stdlib math extension is unavailable.
+import fcntl
 import hashlib
 import os
 import resource
@@ -1158,6 +1159,46 @@ def test_move_preserves_destination_on_failure(root):
     check(not any(name.startswith(".t2fsd.tmp.") for name in os.listdir(rw)), "old tree cleaned up")
 
 
+def test_move_removes_deep_tree(root):
+    target = "Z:\\t"
+    # 129 one-character components fit in the 260-character DOS path.
+    frames = []
+    for depth in range(129):
+        frames += req(CREATE_DIR, path(target + "\\a" * depth))
+    replies = run(root, frames + mv(ORIG_S, target, 0x10001))
+    check([reply.ret for reply in replies] == [0] * 130, "Move replaces a maximum-depth tree")
+    rw = os.path.join(root, "rw/nvdata/md")
+    check(open(os.path.join(rw, "t"), "rb").read() == b"original", "deep tree replacement is complete")
+    check(os.listdir(rw) == ["t"], "Move removes the staging tree before returning")
+
+
+def test_staging_recovery(root):
+    rw = os.path.join(root, "rw/nvdata/md")
+    staged_dir = os.path.join(rw, "parent/.t2fsd.tmp.99.0")
+    os.makedirs(os.path.join(staged_dir, "child"))
+    staged_file = os.path.join(rw, "parent/.t2fsd.tmp.99.1")
+    whiteout = os.path.join(rw, "parent/.t2fsd.wh.hidden")
+    for name in (staged_file, whiteout):
+        with open(name, "wb") as f:
+            f.write(b"sentinel")
+    outside = os.path.join(root, "outside")
+    os.symlink(outside, os.path.join(staged_dir, "child/link"))
+
+    lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rc, err = spawn([BIN, "-r", root, "-R", os.devnull, "-o", os.devnull])
+        check(rc == 1 and b"could not lock sandbox" in err and os.path.exists(staged_file),
+              "a second process cannot interfere with staging")
+    finally:
+        os.close(lock)
+
+    run(root, [])
+    check(os.listdir(os.path.join(rw, "parent")) == [".t2fsd.wh.hidden"],
+          "startup discards abandoned staging files and trees while keeping whiteouts")
+    check(open(outside, "rb").read() == b"secret", "recovery does not follow staging symlinks")
+
+
 def test_recreated_directory_stays_empty(root):
     ro = os.path.join(root, "ro/nvdata/md/old")
     os.makedirs(os.path.join(ro, "deep"))
@@ -1757,7 +1798,8 @@ def main():
              test_journal_rotation, test_combined_read, test_combined_write,
              test_combined_write_validates_before_open, test_compound_position_preflight,
              test_combined_read_ex, test_duplicate_separators, test_move,
-             test_move_preserves_destination_on_failure, test_recreated_directory_stays_empty,
+             test_move_preserves_destination_on_failure, test_move_removes_deep_tree,
+             test_staging_recovery, test_recreated_directory_stays_empty,
              test_sync_close, test_single_ops,
              test_attributes, test_file_detail,
              test_find, test_get_disk_info, test_get_drive, test_absent_drives]
