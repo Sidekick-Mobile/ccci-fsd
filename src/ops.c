@@ -849,8 +849,14 @@ static int op_rename(struct fsd *fsd, const struct fsd_args *a, uint32_t op)
 		if (r)
 			return sb_errno_to_fs(fsd, r, &pn, FS_PATH_NOT_FOUND);
 		r = sb_whiteout(fsd, &po, 1);
-		if (r)
+		if (r) {
+			int cleanup = sb_unlink(fsd, &pn);
+
+			if (cleanup)
+				fsd_log(fsd, 0, "rename rollback %c:/%s: %s",
+					pn.drv->letter, pn.rel, strerror(-cleanup));
 			return sb_errno_to_fs(fsd, r, &po, FS_GENERAL);
+		}
 	}
 	if (ln.whiteout)
 		sb_whiteout(fsd, &pn, 0);

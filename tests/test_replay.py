@@ -341,6 +341,35 @@ def test_copy_up_whiteout(root):
     check(r[0].ret == 0 and r[1].ret == -9, "persistent whiteout/rename")
 
 
+def test_rename_rolls_back_copy(root):
+    if os.geteuid() == 0:
+        return  # The failure relies on ordinary directory permissions.
+
+    rw = os.path.join(root, "rw/nvdata/md")
+    source_dir = os.path.join(rw, "NVRAM")
+    os.makedirs(source_dir)
+    whiteout = os.path.join(rw, ".t2fsd.wh.target")
+    with open(whiteout, "wb"), open(os.path.join(root, "ro/nvdata/md/target"), "wb"):
+        pass
+
+    source, target = path("Z:\\NVRAM\\ORIG"), path("Z:\\target")
+    rename = req(RENAME, source, target)
+    lookup = req(GET_ATTR, source) + req(GET_ATTR, target)
+    os.chmod(source_dir, 0o555)
+    try:
+        replies = run(root, rename + lookup)
+        check([reply.ret for reply in replies] == [-16, 0, -9],
+              "failed source whiteout leaves only the original file visible")
+        check(not os.path.exists(os.path.join(rw, "target")) and os.path.exists(whiteout),
+              "rollback removes the staged copy and preserves the destination whiteout")
+    finally:
+        os.chmod(source_dir, 0o755)
+
+    replies = run(root, rename + lookup)
+    check([reply.ret for reply in replies] == [0, -9, 0], "rename succeeds on retry")
+    check(open(os.path.join(rw, "target"), "rb").read() == b"original", "retry preserves file contents")
+
+
 def test_multi_fragment(root):
     data = bytes(Rng(1).randrange(256) for _ in range(12000))
     fr = req(OPEN, path("Z:\\BIG"), O_CREATE) + req(WRITE, 1, data, len(data), b"", slot=3)
@@ -1825,7 +1854,8 @@ def main():
     global BIN, TMP
     BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath("t2-ccci-fsd")
     TMP = os.environ.get("TMPDIR") or "/tmp"
-    tests = [test_basic, test_copy_up_whiteout, test_multi_fragment, test_slots, test_malformed,
+    tests = [test_basic, test_copy_up_whiteout, test_rename_rolls_back_copy,
+             test_multi_fragment, test_slots, test_malformed,
              test_malformed_fragment_resets_slot, test_escapes, test_drives, test_fixed_ops,
              test_handles, test_replay_file,
              test_replay_output_error, test_journal_rotation, test_combined_read, test_combined_write,
